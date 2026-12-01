@@ -2,6 +2,7 @@
 import { site } from '../data/site';
 import { artworkEnquiryLink } from '../lib/artwork-enquiry.mjs';
 import { formatDimensions } from '../lib/dimensions.mjs';
+import { artworkFilterType } from '../lib/artwork-filters.mjs';
 
 interface Props {
   slug: string;
@@ -17,6 +18,7 @@ interface Props {
   collection: string;
   editionType?: 'original' | 'limited' | 'open';
   editionSize?: number;
+  edition?: string;
   available: boolean;
   price?: string | number;
   /** Set true for the first few cards above the fold so their images load eagerly. */
@@ -37,11 +39,13 @@ const {
   collection,
   editionType,
   editionSize,
+  edition,
   available,
   price,
   eager = false,
 } = Astro.props;
-const imageWidth = Math.min(100, Math.max(55, Math.sqrt(width / height) * 80));
+const kind = artworkFilterType({ category, editionType, edition });
+const orientation = width >= height ? 'landscape' : 'portrait';
 const enquiryLink = artworkEnquiryLink(
   { title, category, editionType, editionSize },
   new URL(`/work/${slug}`, site.url).toString()
@@ -54,9 +58,12 @@ const enquiryLink = artworkEnquiryLink(
   data-medium={medium.toLowerCase()}
   data-category={category.toLowerCase()}
   data-collection={collection.toLowerCase()}
+  data-type={kind || ''}
+  data-available={available ? '1' : '0'}
+  data-orientation={orientation}
 >
   <a href={`/work/${slug}`} class="block">
-    <div class="flex items-center justify-center">
+    <div class="flex aspect-[4/5] items-center justify-center">
       <img
         src={thumbnail}
         alt={altText}
@@ -65,8 +72,7 @@ const enquiryLink = artworkEnquiryLink(
         loading={eager ? 'eager' : 'lazy'}
         decoding="async"
         sizes="(max-width: 640px) 100vw, (max-width: 1024px) 50vw, 33vw"
-        style={`width: ${imageWidth}%`}
-        class="block h-auto max-h-[75vh] object-contain"
+        class="block h-full w-full object-contain"
       />
     </div>
     <div class="mt-3">

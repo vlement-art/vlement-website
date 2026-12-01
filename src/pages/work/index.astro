@@ -1,15 +1,21 @@
 ---
 import BaseLayout from '../../layouts/BaseLayout.astro';
-import ArtworkCard from '../../components/ArtworkCard.astro';
+import ArtworkGrid from '../../components/ArtworkGrid.astro';
+import { sortForGallery } from '../../lib/artwork-filters.mjs';
 import { getCollection } from 'astro:content';
 import { site } from '../../data/site';
 
-const allArtworks = (await getCollection('artworks')).sort(
-  (a, b) => a.data.displayOrder - b.data.displayOrder
-);
+const allArtworks = sortForGallery(await getCollection('artworks'));
 
 const collectionsList = Array.from(new Set(allArtworks.map((a) => a.data.collection))).sort();
-const categoriesList = Array.from(new Set(allArtworks.map((a) => a.data.category))).sort();
+
+const groups = [
+  { key: 'type', label: 'Type', options: [['limited', 'Limited edition'], ['original', 'Original'], ['open', 'Open edition']] },
+  { key: 'available', label: 'Availability', options: [['1', 'Available'], ['0', 'Sold']] },
+  { key: 'collection', label: 'Collection', options: collectionsList.map((c) => [c.toLowerCase(), c]) },
+  { key: 'orientation', label: 'Orientation', options: [['portrait', 'Portrait'], ['landscape', 'Landscape']] },
+];
+const chip = 'filter-chip min-h-[2.25rem] rounded-full border border-line px-3 py-1 text-[0.7rem] uppercase tracking-[0.14em] hover:border-ink aria-pressed:border-ink aria-pressed:bg-ink aria-pressed:text-paper';
 
 const title = `Gallery — ${site.artistName}`;
 const description = `Browse original paintings, mixed-media works and limited edition prints by ${site.artistName}.`;
@@ -25,7 +31,7 @@ const description = `Browse original paintings, mixed-media works and limited ed
       <span class="text-sm text-muted" id="resultCount" aria-live="polite">{allArtworks.length} works</span>
     </div>
 
-    <form id="filterForm" class="mb-10 grid grid-cols-1 gap-3 sm:grid-cols-[1fr_12rem_12rem]" role="search" aria-label="Filter artwork">
+    <form id="filterForm" class="sticky top-0 z-20 -mx-6 mb-10 space-y-3 border-b border-line bg-paper/95 px-6 py-3 backdrop-blur" role="search" aria-label="Filter artwork">
       <label class="block">
         <span class="sr-only">Search title or medium</span>
         <input
@@ -33,106 +39,122 @@ const description = `Browse original paintings, mixed-media works and limited ed
           type="search"
           placeholder="Search title or medium"
           autocomplete="off"
-          class="min-h-[2.8rem] w-full border border-line bg-surface px-3 py-2 text-ink"
+          class="min-h-[2.8rem] w-full border border-line bg-surface px-3 py-2 text-ink sm:max-w-sm"
         />
       </label>
-      <label class="block">
-        <span class="sr-only">Filter by category</span>
-        <select id="categoryFilter" class="min-h-[2.8rem] w-full border border-line bg-surface px-3 py-2 text-ink">
-          <option value="all">All categories</option>
-          {categoriesList.map((c) => <option value={c.toLowerCase()}>{c}</option>)}
-        </select>
-      </label>
-      <label class="block">
-        <span class="sr-only">Filter by collection</span>
-        <select id="collectionFilter" class="min-h-[2.8rem] w-full border border-line bg-surface px-3 py-2 text-ink">
-          <option value="all">All collections</option>
-          {collectionsList.map((c) => <option value={c.toLowerCase()}>{c}</option>)}
-        </select>
-      </label>
+      <div class="flex gap-x-6 gap-y-3 overflow-x-auto pb-1 sm:flex-wrap sm:overflow-visible">
+        {groups.map((group) => (
+          <div class="flex shrink-0 items-center gap-2" role="group" aria-label={group.label} data-group={group.key}>
+            <span class="text-[0.65rem] uppercase tracking-[0.18em] text-muted">{group.label}</span>
+            {group.options.map(([value, label]) => (
+              <button type="button" class={chip} data-value={value} aria-pressed="false">{label}</button>
+            ))}
+          </div>
+        ))}
+        <button type="button" id="hideSold" class={chip} aria-pressed="false">Hide sold</button>
+        <button type="button" id="clearFilters" class="shrink-0 self-center text-xs uppercase tracking-wider text-muted underline hover:text-ink" hidden>Clear filters</button>
+      </div>
     </form>
 
-    <div class="grid grid-cols-1 items-start gap-8 sm:grid-cols-2 lg:grid-cols-3" id="artworkGrid">
-      {allArtworks.map((artwork, i) => (
-        <ArtworkCard
-          slug={artwork.slug}
-          title={artwork.data.title}
-          year={artwork.data.year}
-          medium={artwork.data.medium}
-          dimensions={artwork.data.dimensions}
-          thumbnail={artwork.data.thumbnail}
-          altText={artwork.data.altText}
-          width={artwork.data.width}
-          height={artwork.data.height}
-          category={artwork.data.category}
-          collection={artwork.data.collection}
-          editionType={artwork.data.editionType}
-          editionSize={artwork.data.editionSize}
-          available={artwork.data.available}
-          price={artwork.data.price}
-          eager={i < 3}
-        />
-      ))}
-    </div>
+    <ArtworkGrid artworks={allArtworks} id="artworkGrid" />
     <p class="hidden border border-line px-4 py-12 text-center text-muted" id="emptyState">
-      No artwork matches that search. Try a different term or clear the filters.
+      No artwork matches those filters. <button type="button" id="emptyClear" class="underline">Clear filters</button>
     </p>
   </section>
 </BaseLayout>
 
 <script>
-  // Progressive enhancement: the full grid is already server-rendered above,
-  // so the page works with JavaScript disabled — this script only hides/shows
-  // cards, it never fetches or renders content that wasn't already in the HTML.
+  // Progressive enhancement: the full grid is already server-rendered, so the
+  // page works without JavaScript. This script only hides/shows cards and keeps
+  // the filter state in the URL query string (?type=limited&available=1).
   (function () {
-    var searchInput = document.getElementById('searchInput');
-    var categoryFilter = document.getElementById('categoryFilter');
-    var collectionFilter = document.getElementById('collectionFilter');
+    var KEYS = ['type', 'available', 'collection', 'orientation'];
     var grid = document.getElementById('artworkGrid');
+    var form = document.getElementById('filterForm');
+    var searchInput = document.getElementById('searchInput');
     var emptyState = document.getElementById('emptyState');
     var resultCount = document.getElementById('resultCount');
-    var form = document.getElementById('filterForm');
-    if (!searchInput || !grid) return;
+    var clear = document.getElementById('clearFilters');
+    var hideSold = document.getElementById('hideSold');
+    if (!grid || !form || !searchInput) return;
 
-    // This is a live filter, not a real submission (there is nowhere to
-    // submit to) — pressing Enter in the search field should just filter,
-    // not reload the page.
-    if (form) {
-      form.addEventListener('submit', function (e) {
-        e.preventDefault();
-      });
-    }
-
+    form.addEventListener('submit', function (e) { e.preventDefault(); });
     var cards = Array.prototype.slice.call(grid.querySelectorAll('.artwork-card'));
+    var groups = Array.prototype.slice.call(form.querySelectorAll('[data-group]'));
 
-    function applyFilters() {
-      var query = searchInput.value.trim().toLowerCase();
-      var category = categoryFilter.value;
-      var coll = collectionFilter.value;
-      var visibleCount = 0;
-
-      cards.forEach(function (card) {
-        var matchesQuery =
-          !query ||
-          card.dataset.title.indexOf(query) !== -1 ||
-          card.dataset.medium.indexOf(query) !== -1;
-        var matchesCategory = category === 'all' || card.dataset.category === category;
-        var matchesCollection = coll === 'all' || card.dataset.collection === coll;
-        var visible = matchesQuery && matchesCategory && matchesCollection;
-        card.style.display = visible ? '' : 'none';
-        if (visible) visibleCount += 1;
-      });
-
-      if (resultCount) {
-        resultCount.textContent = visibleCount + (visibleCount === 1 ? ' work' : ' works');
-      }
-      if (emptyState) {
-        emptyState.classList.toggle('hidden', visibleCount !== 0);
-      }
+    function readState() {
+      var params = new URLSearchParams(location.search);
+      var state = { q: params.get('q') || '' };
+      KEYS.forEach(function (key) { state[key] = params.get(key) || ''; });
+      return state;
     }
 
-    searchInput.addEventListener('input', applyFilters);
-    categoryFilter.addEventListener('change', applyFilters);
-    collectionFilter.addEventListener('change', applyFilters);
+    function writeUrl(state, push) {
+      var params = new URLSearchParams();
+      KEYS.concat(['q']).forEach(function (key) { if (state[key]) params.set(key, state[key]); });
+      var qs = params.toString();
+      var url = location.pathname + (qs ? '?' + qs : '');
+      if (url === location.pathname + location.search) return;
+      history[push ? 'pushState' : 'replaceState'](null, '', url);
+    }
+
+    function render(state) {
+      var query = state.q.trim().toLowerCase();
+      var count = 0;
+      cards.forEach(function (card) {
+        var d = card.dataset;
+        var visible =
+          (!query || d.title.indexOf(query) !== -1 || d.medium.indexOf(query) !== -1) &&
+          (!state.type || d.type === state.type) &&
+          (!state.available || d.available === state.available) &&
+          (!state.collection || d.collection === state.collection) &&
+          (!state.orientation || d.orientation === state.orientation);
+        card.style.display = visible ? '' : 'none';
+        if (visible) count += 1;
+      });
+      groups.forEach(function (group) {
+        var current = state[group.dataset.group];
+        Array.prototype.forEach.call(group.querySelectorAll('button'), function (button) {
+          button.setAttribute('aria-pressed', String(button.dataset.value === current));
+        });
+      });
+      hideSold.setAttribute('aria-pressed', String(state.available === '1'));
+      searchInput.value = state.q;
+      var active = Boolean(query) || KEYS.some(function (key) { return state[key]; });
+      clear.hidden = !active;
+      resultCount.textContent = count + (count === 1 ? ' work' : ' works');
+      emptyState.classList.toggle('hidden', count !== 0);
+    }
+
+    function update(change, push) {
+      var state = readState();
+      state.q = searchInput.value;
+      Object.keys(change).forEach(function (key) { state[key] = change[key]; });
+      writeUrl(state, push);
+      render(state);
+    }
+
+    groups.forEach(function (group) {
+      group.addEventListener('click', function (event) {
+        var button = event.target.closest('button');
+        if (!button) return;
+        var key = group.dataset.group;
+        var change = {};
+        change[key] = readState()[key] === button.dataset.value ? '' : button.dataset.value;
+        update(change, true);
+      });
+    });
+    hideSold.addEventListener('click', function () {
+      update({ available: readState().available === '1' ? '' : '1' }, true);
+    });
+    searchInput.addEventListener('input', function () { update({ q: searchInput.value }, false); });
+    function reset() {
+      update({ type: '', available: '', collection: '', orientation: '', q: '' }, true);
+      searchInput.value = '';
+    }
+    clear.addEventListener('click', reset);
+    document.getElementById('emptyClear').addEventListener('click', reset);
+    window.addEventListener('popstate', function () { render(readState()); });
+    render(readState());
   })();
 </script>

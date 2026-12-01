@@ -9,7 +9,7 @@ const faqs = [
   {
     q: 'How do I buy?',
     // TODO: how long a work is reserved, payment methods.
-    a: 'Send an enquiry from the artwork page. I will reply with availability and payment options, and then send you an invoice.',
+    a: 'Send an enquiry from the artwork page. I will reply with availability and payment options, and then send you a quote.',
   },
   {
     q: 'What is the difference between an original, a limited edition and an open edition?',
@@ -27,7 +27,24 @@ const faqs = [
   {
     q: 'How much is delivery in the UK?',
     // TODO: free UK delivery threshold, if wanted. Left out for now.
-    a: 'Prints (limited and open edition) are a flat £6.75 per order, covering postage and packaging. They are sent by Royal Mail Tracked 48, usually arriving 2–3 working days after dispatch. I dispatch within 3 working days of payment. Original works are sent fully insured by Royal Mail Special Delivery Guaranteed, and the delivery cost is confirmed in your invoice before you buy. Larger originals are shipped through a specialist insured art courier, and I will send you a quote before you commit to buying. Deliveries to the Scottish Highlands and islands, Northern Ireland, the Channel Islands and the Isle of Man can take longer. Get in touch and I will confirm timings.',
+    blocks: [
+      {
+        label: 'Prints (limited and open edition)',
+        text: 'A flat £6.75 per order, covering postage and packaging. Sent by Royal Mail Tracked 48, usually arriving 2–3 working days after dispatch. I dispatch within 3 working days of payment.',
+      },
+      {
+        label: 'Original works',
+        text: 'Sent fully insured by Royal Mail Special Delivery Guaranteed. The delivery cost is confirmed in your quote before you buy.',
+      },
+      {
+        label: 'Larger originals',
+        text: 'Shipped through a specialist insured art courier. I will send you a delivery quote before you commit to buying.',
+      },
+      {
+        label: 'Scottish Highlands and islands, Northern Ireland, Channel Islands and Isle of Man',
+        text: 'Deliveries can take longer. Get in touch and I will confirm timings.',
+      },
+    ],
   },
   {
     q: 'Do you ship abroad?',
@@ -43,13 +60,16 @@ const faqs = [
   // TODO: "Do you take commissions?" — no answer yet.
 ];
 
+const answerText = (item: { a?: string; blocks?: { label: string; text: string }[] }) =>
+  item.blocks ? item.blocks.map((b) => `${b.label}. ${b.text}`).join(' ') : item.a ?? '';
+
 const structuredData = {
   '@context': 'https://schema.org',
   '@type': 'FAQPage',
   mainEntity: faqs.map((item) => ({
     '@type': 'Question',
     name: item.q,
-    acceptedAnswer: { '@type': 'Answer', text: item.a },
+    acceptedAnswer: { '@type': 'Answer', text: answerText(item) },
   })),
 };
 ---
@@ -68,7 +88,15 @@ const structuredData = {
           <summary class="cursor-pointer list-none font-serif text-xl italic marker:hidden [&::-webkit-details-marker]:hidden">
             <span class="mr-2 inline-block text-muted transition-transform group-open:rotate-90" aria-hidden="true">›</span>{item.q}
           </summary>
-          <p class="mt-3 leading-relaxed text-muted">{item.a}</p>
+          {item.blocks ? (
+            <div class="mt-3 leading-relaxed text-muted">
+              {item.blocks.map((b) => (
+                <p class="mb-4 last:mb-0"><strong class="block text-ink">{b.label}</strong>{b.text}</p>
+              ))}
+            </div>
+          ) : (
+            <p class="mt-3 leading-relaxed text-muted">{item.a}</p>
+          )}
         </details>
       ))}
     </div>

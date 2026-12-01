@@ -12,7 +12,7 @@ export default defineConfig({
   trailingSlash: 'ignore',
   integrations: [
     tailwind({ applyBaseStyles: false }),
-    sitemap({ filter: (page) => !page.includes('/404') }),
+    sitemap({ filter: (page) => !/\/(404|admin|verify)(\/|$)/.test(new URL(page).pathname) }),
   ],
   image: {
     // Astro's built-in image service is not used for artwork images in this project;

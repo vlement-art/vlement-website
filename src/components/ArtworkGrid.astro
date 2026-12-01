@@ -1,0 +1,34 @@
+---
+import ArtworkCard from './ArtworkCard.astro';
+
+interface Props {
+  artworks: any[];
+  id?: string;
+}
+
+const { artworks, id } = Astro.props;
+---
+
+<div class="grid grid-cols-1 items-start gap-x-8 gap-y-12 sm:grid-cols-2 lg:grid-cols-3" id={id}>
+  {artworks.map((artwork, i) => (
+    <ArtworkCard
+      slug={artwork.slug}
+      title={artwork.data.title}
+      year={artwork.data.year}
+      medium={artwork.data.medium}
+      dimensions={artwork.data.dimensions}
+      thumbnail={artwork.data.thumbnail}
+      altText={artwork.data.altText}
+      width={artwork.data.width}
+      height={artwork.data.height}
+      category={artwork.data.category}
+      collection={artwork.data.collection}
+      editionType={artwork.data.editionType}
+      editionSize={artwork.data.editionSize}
+      edition={artwork.data.edition}
+      available={artwork.data.available}
+      price={artwork.data.price}
+      eager={i < 3}
+    />
+  ))}
+</div>

@@ -1,6 +1,7 @@
 ---
 import BaseLayout from '../layouts/BaseLayout.astro';
-import ArtworkCard from '../components/ArtworkCard.astro';
+import ArtworkGrid from '../components/ArtworkGrid.astro';
+import { sortForGallery } from '../lib/artwork-filters.mjs';
 import { getCollection } from 'astro:content';
 import { site } from '../data/site';
 import { formatDimensions } from '../lib/dimensions.mjs';
@@ -21,9 +22,7 @@ const heroImage = heroArtwork && homepageSettings.heroSlug === heroArtwork.slug
   ? heroArtwork.data.thumbnail
   : heroArtwork?.data.image;
 const heroMaxWidthVh = heroArtwork ? (85 * heroArtwork.data.width) / heroArtwork.data.height : 0;
-const selectedWorks = heroArtwork
-  ? featured.filter((artwork) => artwork.slug !== heroArtwork.slug)
-  : featured;
+const selectedWorks = sortForGallery(allArtworks);
 
 const exhibitions = getExhibitionGroups(exhibitionsData);
 ---
@@ -87,33 +86,11 @@ const exhibitions = getExhibitionGroups(exhibitionsData);
   <section class="mx-auto max-w-6xl px-6 pb-24" aria-labelledby="featured-heading">
     <div class="mb-8 flex items-end justify-between gap-4 border-t border-line pt-10 sm:mb-10 sm:pt-12">
       <div>
-        <p class="mb-2 text-xs uppercase tracking-[0.22em] text-muted">A selection</p>
-        <h2 id="featured-heading" class="font-original text-3xl italic sm:text-4xl">Selected works</h2>
+        <p class="mb-2 text-xs uppercase tracking-[0.22em] text-muted">The collection</p>
+        <h2 id="featured-heading" class="font-original text-3xl italic sm:text-4xl">The work</h2>
       </div>
-      <a href="/work" class="text-xs uppercase tracking-wider text-muted hover:text-ink">View all &rarr;</a>
     </div>
-    <div class="grid grid-cols-1 items-start gap-x-8 gap-y-12 sm:grid-cols-2 sm:gap-x-10 sm:gap-y-16">
-      {selectedWorks.map((artwork, i) => (
-        <ArtworkCard
-          slug={artwork.slug}
-          title={artwork.data.title}
-          year={artwork.data.year}
-          medium={artwork.data.medium}
-          dimensions={artwork.data.dimensions}
-          thumbnail={artwork.data.thumbnail}
-          altText={artwork.data.altText}
-          width={artwork.data.width}
-          height={artwork.data.height}
-          category={artwork.data.category}
-          collection={artwork.data.collection}
-          editionType={artwork.data.editionType}
-          editionSize={artwork.data.editionSize}
-          available={artwork.data.available}
-          price={artwork.data.price}
-          eager={i === 0}
-        />
-      ))}
-    </div>
+    <ArtworkGrid artworks={selectedWorks} />
   </section>
 
   <section class="mx-auto grid max-w-6xl gap-8 border-t border-line px-6 py-20 sm:grid-cols-[0.8fr_1fr] sm:gap-10 sm:py-24" aria-labelledby="about-heading">

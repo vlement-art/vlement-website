@@ -1,7 +1,11 @@
 ---
 import { site } from '../data/site';
+import Newsletter from './Newsletter.astro';
 ---
 
+<div class="mx-auto max-w-6xl px-6">
+  <Newsletter id="footer-newsletter" class="max-w-xl pb-8" />
+</div>
 <footer class="mx-auto flex max-w-6xl flex-col gap-2 border-t border-line px-6 py-8 text-xs text-muted sm:flex-row sm:items-center sm:justify-between">
   <span>&copy; {site.copyrightYear} {site.artistName}. All images and content are protected by copyright and may not be reproduced without permission.</span>
   <span class="flex gap-4">

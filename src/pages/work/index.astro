@@ -1,6 +1,7 @@
 ---
 import BaseLayout from '../../layouts/BaseLayout.astro';
 import ArtworkGrid from '../../components/ArtworkGrid.astro';
+import Newsletter from '../../components/Newsletter.astro';
 import { sortForGallery } from '../../lib/artwork-filters.mjs';
 import { getCollection } from 'astro:content';
 import { site } from '../../data/site';
@@ -61,6 +62,9 @@ const description = `Browse original paintings, mixed-media works and limited ed
       No artwork matches those filters. <button type="button" id="emptyClear" class="underline">Clear filters</button>
     </p>
   </section>
+  <div class="mx-auto max-w-6xl px-6 pb-16">
+    <Newsletter id="gallery-newsletter" class="max-w-xl" />
+  </div>
 </BaseLayout>
 
 <script>

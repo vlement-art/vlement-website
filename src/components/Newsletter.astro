@@ -1,0 +1,36 @@
+---
+interface Props {
+  id?: string;
+  class?: string;
+}
+
+const { id = 'newsletter', class: className = '' } = Astro.props;
+const action = import.meta.env.PUBLIC_NEWSLETTER_URL;
+---
+
+{action && (
+  <section class:list={['newsletter', className]} aria-labelledby={`${id}-heading`}>
+    <h2 id={`${id}-heading`} class="font-serif text-xl italic">News and new work</h2>
+    <p class="mt-1 text-sm text-muted">Occasional emails about new work, prints and exhibitions.</p>
+    <form action={action} method="post" class="mt-3 flex flex-col gap-2 sm:flex-row">
+      <label for={`${id}-email`} class="sr-only">Email address</label>
+      <input
+        id={`${id}-email`}
+        type="email"
+        name="email"
+        required
+        autocomplete="email"
+        placeholder="Your email address"
+        class="min-h-[2.75rem] flex-1 border border-line bg-surface px-3 py-2 text-sm text-ink"
+      />
+      <button type="submit" class="min-h-[2.75rem] border border-ink px-4 py-2 text-xs uppercase tracking-wider hover:bg-ink hover:text-paper">
+        Subscribe
+      </button>
+    </form>
+    <p class="mt-2 text-xs text-muted">
+      Your email address is sent directly to the third-party newsletter provider chosen by the site
+      owner and used only to send these emails. You can unsubscribe at any time. See the
+      <a href="/privacy" class="underline hover:text-ink">Privacy page</a>.
+    </p>
+  </section>
+)}

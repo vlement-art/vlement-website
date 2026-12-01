@@ -1,0 +1,79 @@
+---
+import BaseLayout from '../layouts/BaseLayout.astro';
+import { site } from '../data/site';
+
+// Unanswered questions (framed, seeing a work in person, commissions) are
+// deliberately left out of the page and the JSON-LD until the owner supplies answers.
+// TODO notes stay in these comments so no placeholder text is ever published.
+const faqs = [
+  {
+    q: 'How do I buy?',
+    // TODO: how long a work is reserved, payment methods.
+    a: 'Send an enquiry from the artwork page. I will reply with availability and payment options, and then send you an invoice.',
+  },
+  {
+    q: 'What is the difference between an original, a limited edition and an open edition?',
+    a: 'An original is a single unique work. A limited edition is capped at a stated number of numbered prints (for example, 50). An open edition has no fixed limit.',
+  },
+  {
+    q: 'What are the prints like?',
+    // TODO: margins, signed or not.
+    a: 'Prints are giclée prints on Hahnemühle Photo Rag paper, 30 × 42 cm.',
+  },
+  {
+    q: 'Does each work come with a certificate?',
+    a: 'Yes. Each work comes with a numbered certificate of authenticity.',
+  },
+  {
+    q: 'How much is delivery in the UK?',
+    // TODO: free UK delivery threshold, if wanted. Left out for now.
+    a: 'Prints (limited and open edition) are a flat £6.75 per order, covering postage and packaging. They are sent by Royal Mail Tracked 48, usually arriving 2–3 working days after dispatch. I dispatch within 3 working days of payment. Original works are sent fully insured by Royal Mail Special Delivery Guaranteed, and the delivery cost is confirmed in your invoice before you buy. Larger originals are shipped through a specialist insured art courier, and I will send you a quote before you commit to buying. Deliveries to the Scottish Highlands and islands, Northern Ireland, the Channel Islands and the Isle of Man can take longer. Get in touch and I will confirm timings.',
+  },
+  {
+    q: 'Do you ship abroad?',
+    a: "Yes. For orders to Europe and the rest of the world, get in touch and I will send you a delivery quote. Your country may charge import VAT, customs duty or handling fees on arrival, which are the buyer's responsibility unless I have told you they are prepaid. Delivery usually takes 3–5 working days to Europe and 5–7 to the rest of the world, plus customs time.",
+  },
+  {
+    q: 'Can I cancel or return a work?',
+    // TODO: who pays return postage. Owner to confirm the wording with Trading Standards or a solicitor.
+    a: 'If you buy at a distance, you have the right to cancel within 14 days of receiving the work (UK Consumer Contracts Regulations 2013). Contact me first, and return the work in its original condition and packaging.',
+  },
+  // TODO: "Is the work framed?" — no answer yet.
+  // TODO: "Can I see a work in person?" — no answer yet.
+  // TODO: "Do you take commissions?" — no answer yet.
+];
+
+const structuredData = {
+  '@context': 'https://schema.org',
+  '@type': 'FAQPage',
+  mainEntity: faqs.map((item) => ({
+    '@type': 'Question',
+    name: item.q,
+    acceptedAnswer: { '@type': 'Answer', text: item.a },
+  })),
+};
+---
+
+<BaseLayout
+  title={`How to buy — ${site.artistName}`}
+  description="How to buy original paintings and limited edition prints: enquiries, invoices, certificates, delivery, shipping abroad and returns."
+  canonicalPath="/how-to-buy"
+  structuredData={structuredData}
+>
+  <section class="mx-auto max-w-2xl px-6 py-16 sm:py-20">
+    <h1 class="font-serif text-5xl italic sm:text-6xl">How to buy</h1>
+    <div class="mt-10 border-t border-line">
+      {faqs.map((item) => (
+        <details class="group border-b border-line py-4">
+          <summary class="cursor-pointer list-none font-serif text-xl italic marker:hidden [&::-webkit-details-marker]:hidden">
+            <span class="mr-2 inline-block text-muted transition-transform group-open:rotate-90" aria-hidden="true">›</span>{item.q}
+          </summary>
+          <p class="mt-3 leading-relaxed text-muted">{item.a}</p>
+        </details>
+      ))}
+    </div>
+    <p class="mt-10 text-sm text-muted">
+      Have another question? <a href="/contact" class="underline hover:text-ink">Get in touch</a>.
+    </p>
+  </section>
+</BaseLayout>

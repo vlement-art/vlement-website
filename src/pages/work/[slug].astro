@@ -1,6 +1,7 @@
 ---
 import BaseLayout from '../../layouts/BaseLayout.astro';
 import ArtworkGallery from '../../components/ArtworkGallery.astro';
+import ArtworkGrid from '../../components/ArtworkGrid.astro';
 import { getCollection } from 'astro:content';
 import { site } from '../../data/site';
 import { artworkEnquiryLink } from '../../lib/artwork-enquiry.mjs';
@@ -15,13 +16,16 @@ export async function getStaticPaths() {
     params: { slug: artwork.slug },
     props: {
       artwork,
+      related: artworks
+        .filter((other) => other.slug !== artwork.slug && other.data.collection === artwork.data.collection)
+        .slice(0, 4),
       prev: artworks[(index - 1 + artworks.length) % artworks.length],
       next: artworks[(index + 1) % artworks.length],
     },
   }));
 }
 
-const { artwork, prev, next } = Astro.props;
+const { artwork, prev, next, related } = Astro.props;
 const { Content } = await artwork.render();
 const data = artwork.data;
 
@@ -31,6 +35,11 @@ const pageURL = new URL(`/work/${artwork.slug}`, site.url).toString();
 const imageURL = new URL(data.image, site.url).toString();
 const enquiryLink = artworkEnquiryLink(data, pageURL);
 
+const editionLabels = { original: 'Original', limited: 'Limited edition', open: 'Open edition' };
+const typeLabel = data.editionType ? editionLabels[data.editionType] : data.category;
+const priceAmount = data.price === undefined ? NaN : Number(String(data.price).replace(/[^0-9.]/g, ''));
+const storyParagraphs = (data.story ?? '').split(/\n\s*\n/).map((p) => p.trim()).filter(Boolean);
+
 const structuredData = {
   '@context': 'https://schema.org',
   '@type': 'VisualArtwork',
@@ -39,7 +48,7 @@ const structuredData = {
     '@type': 'Person',
     name: site.artistName,
   },
-  dateCreated: String(data.year),
+  dateCreated: data.year ? String(data.year) : undefined,
   artMedium: data.medium,
   artworkSurface: data.medium,
   width: data.dimensions,
@@ -47,6 +56,15 @@ const structuredData = {
   image: imageURL,
   url: pageURL,
   description: data.summary,
+  ...(Number.isFinite(priceAmount) && priceAmount > 0 && {
+    offers: {
+      '@type': 'Offer',
+      url: pageURL,
+      price: priceAmount.toFixed(2),
+      priceCurrency: 'GBP',
+      availability: data.available ? 'https://schema.org/InStock' : 'https://schema.org/SoldOut',
+    },
+  }),
 };
 ---
 
@@ -100,6 +118,11 @@ const structuredData = {
           <p class="mb-2 text-xs uppercase tracking-[0.22em] text-muted sm:mb-3">Artwork · {data.collection}</p>
           <h1 class="font-original text-3xl italic leading-tight sm:text-6xl">{data.title}</h1>
           <p class="mt-2 text-muted">{data.year} · {data.medium}</p>
+          {storyParagraphs.length > 0 && (
+            <div class="mt-4 max-w-prose space-y-3 text-base italic leading-relaxed text-muted">
+              {storyParagraphs.map((p) => <p>{p}</p>)}
+            </div>
+          )}
           {data.price && <p class="mt-3 text-lg font-bold text-accent-dark">{data.price}</p>}
           <p class="mt-4 text-sm">{data.available ? 'Available' : 'Sold'}</p>
           {data.available ? (
@@ -109,6 +132,9 @@ const structuredData = {
               aria-label={`Request information about ${data.title}`}
             >
               Request information
+            </a>
+            <a href="/how-to-buy" class="mt-2 block text-xs uppercase tracking-wider text-muted underline underline-offset-4 hover:text-ink">
+              How to buy
             </a>
           ) : (
             <a href={enquiryLink} class="mt-2 inline-flex min-h-[2.75rem] items-center text-sm text-muted underline underline-offset-4 hover:text-ink">
@@ -120,16 +146,40 @@ const structuredData = {
         <div class="order-3">
           <dl class="grid grid-cols-2 gap-x-5 gap-y-6 border-y border-line py-7 text-sm sm:mt-8">
             <div>
+              <dt class="text-xs uppercase tracking-wide text-muted">Type</dt>
+              <dd class="mt-1">{typeLabel}</dd>
+            </div>
+            {data.editionSize && data.editionType !== 'original' && (
+              <div>
+                <dt class="text-xs uppercase tracking-wide text-muted">Edition size</dt>
+                <dd class="mt-1">of {data.editionSize}</dd>
+              </div>
+            )}
+            <div>
+              <dt class="text-xs uppercase tracking-wide text-muted">Medium</dt>
+              <dd class="mt-1">{data.medium}</dd>
+            </div>
+            <div>
               <dt class="text-xs uppercase tracking-wide text-muted">Dimensions</dt>
               <dd class="mt-1">{formatDimensions(data.dimensions)}</dd>
+            </div>
+            {data.year && (
+              <div>
+                <dt class="text-xs uppercase tracking-wide text-muted">Year</dt>
+                <dd class="mt-1">{data.year}</dd>
+              </div>
+            )}
+            <div>
+              <dt class="text-xs uppercase tracking-wide text-muted">Certificate</dt>
+              <dd class="mt-1">Numbered certificate of authenticity</dd>
+            </div>
+            <div>
+              <dt class="text-xs uppercase tracking-wide text-muted">Delivery</dt>
+              <dd class="mt-1"><a href="/how-to-buy" class="underline underline-offset-4 hover:text-ink">See delivery details</a></dd>
             </div>
             <div>
               <dt class="text-xs uppercase tracking-wide text-muted">Collection</dt>
               <dd class="mt-1">{data.collection}</dd>
-            </div>
-            <div>
-              <dt class="text-xs uppercase tracking-wide text-muted">Category</dt>
-              <dd class="mt-1">{data.category}</dd>
             </div>
           </dl>
 
@@ -139,6 +189,13 @@ const structuredData = {
         </div>
       </div>
     </div>
+
+    {related.length > 0 && (
+      <section class="mt-20 border-t border-line pt-10" aria-labelledby="more-heading">
+        <h2 id="more-heading" class="mb-8 font-serif text-2xl italic">More from {data.collection}</h2>
+        <ArtworkGrid artworks={related} />
+      </section>
+    )}
 
     <nav class="mt-20 flex items-center justify-between border-t border-line pt-6 text-sm sm:mt-24" aria-label="Artwork navigation">
       <a href={`/work/${prev.slug}`} class="max-w-[45%] hover:text-accent-dark">

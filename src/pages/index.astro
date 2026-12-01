@@ -1,6 +1,7 @@
 ---
 import BaseLayout from '../layouts/BaseLayout.astro';
 import ArtworkGrid from '../components/ArtworkGrid.astro';
+import Newsletter from '../components/Newsletter.astro';
 import { sortForGallery } from '../lib/artwork-filters.mjs';
 import { getCollection } from 'astro:content';
 import { site } from '../data/site';
@@ -91,6 +92,7 @@ const exhibitions = getExhibitionGroups(exhibitionsData);
       </div>
     </div>
     <ArtworkGrid artworks={selectedWorks} />
+    <Newsletter id="home-newsletter" class="mt-16 max-w-xl" />
   </section>
 
   <section class="mx-auto grid max-w-6xl gap-8 border-t border-line px-6 py-20 sm:grid-cols-[0.8fr_1fr] sm:gap-10 sm:py-24" aria-labelledby="about-heading">

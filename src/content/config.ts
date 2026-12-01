@@ -44,6 +44,7 @@ const artworks = defineCollection({
     support: z.string().optional(),
     printDate: z.string().optional(),
     signed: z.boolean().optional(),
+    story: z.string().optional(),
     displayOrder: z.number().int().default(0),
   }),
 });

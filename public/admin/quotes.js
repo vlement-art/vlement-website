@@ -91,7 +91,7 @@
 
   function input(id, type = 'text', value = '') {
     const control = element('input');
-    control.id = id;
+    if (id) control.id = id;
     control.type = type;
     control.value = value;
     return control;
@@ -126,6 +126,7 @@
         element('strong', quote.quote_number),
         chip(quote.status),
         element('span', quote.customer_name),
+        element('span', quote.item_count > 1 ? `${quote.item_count} artworks` : (quote.item_title || ''), 'hint'),
         element('span', money(quote.total)),
         element('span', expiryText(quote), 'hint')
       );
@@ -159,12 +160,12 @@
   function renderDetail(quote, items) {
     detailBox.replaceChildren();
     detailBox.hidden = false;
-    const item = items[0];
+    const itemLines = items.map(item => `${item.artwork_code ? `${item.artwork_code} · ` : ''}${item.title} · ${item.edition_label} · ${item.quantity > 1 ? `${item.quantity} × ` : ''}${money(item.unit_price)}`);
     const head = element('h3', quote.quote_number);
     head.append(' ', chip(quote.status));
     const lines = [
       `${quote.customer_name} <${quote.customer_email}>`,
-      item ? `${item.artwork_code ? `${item.artwork_code} · ` : ''}${item.title} · ${item.edition_label}` : '',
+      ...itemLines,
       `Delivery ${money(quote.delivery_cost)} · Total ${money(quote.total)}`,
       `Created ${ukDate(quote.created_at)} · ${expiryText(quote)}`,
       quote.paid_at ? `Paid ${ukDate(quote.paid_at)}${quote.invoice_number ? ` · Invoice ${quote.invoice_number}` : ''}` : '',
@@ -201,7 +202,7 @@
       }));
     }
     if (quote.status === 'open') {
-      buttons.append(action('Mark as paid', 'btn primary', () => markPaid(quote, item)));
+      buttons.append(action('Mark as paid', 'btn primary', () => markPaid(quote, items)));
       buttons.append(action('Cancel quote', 'btn danger', async () => {
         if (!window.confirm(`Cancel quote ${quote.quote_number}? The number is never reused.`)) return;
         await post('/api/admin/quotes/cancel', { quoteNumber: quote.quote_number });
@@ -242,36 +243,34 @@
     }
   }
 
-  async function markPaid(quote, item) {
-    if (!window.confirm(`Mark ${quote.quote_number} as paid? This records the sale and creates the invoice.`)) return;
-    let editionNumber;
-    if (item?.edition_type === 'limited') {
-      const answer = window.prompt('Print number to assign (leave empty for the next free number):', '');
-      if (answer === null) return;
-      if (answer.trim()) editionNumber = Number(answer);
-    }
+  async function markPaid(quote, items) {
+    const count = items?.length || 1;
+    if (!window.confirm(`Mark ${quote.quote_number} as paid? This records ${count > 1 ? `${count} sales` : 'the sale'} and creates one invoice.`)) return;
     setStatus('Recording sale and invoice…');
-    const result = await post('/api/admin/quotes/paid', {
-      quoteNumber: quote.quote_number,
-      ...(editionNumber ? { editionNumber } : {})
-    });
-    const artwork = artworks.find(entry => entry.slug === item?.artwork_slug);
-    if (artwork && item.edition_type !== 'open' && result.artworkAvailable !== undefined
-      && Boolean(artwork.available) !== Boolean(result.artworkAvailable)) {
+    const result = await post('/api/admin/quotes/paid', { quoteNumber: quote.quote_number });
+    const failures = [];
+    for (const update of result.availability || []) {
+      const artwork = artworks.find(entry => entry.slug === update.slug);
+      const item = (items || []).find(entry => entry.artwork_slug === update.slug);
+      if (!artwork || item?.edition_type === 'open'
+        || Boolean(artwork.available) === Boolean(update.artworkAvailable)) continue;
       try {
         await window.VlementAdmin.updateArtworkAvailability(
           artwork.slug,
-          Boolean(result.artworkAvailable),
+          Boolean(update.artworkAvailable),
           `Update availability after quote ${quote.quote_number} was paid`
         );
-        artwork.available = Boolean(result.artworkAvailable);
+        artwork.available = Boolean(update.artworkAvailable);
       } catch (error) {
-        await refresh(quote.quote_number);
-        throw new Error(`Quote paid and sale ${result.sale?.sale_number} saved, but artwork availability could not be updated: ${error.message}. Update it in the artwork editor.`);
+        failures.push(`${artwork.title}: ${error.message}`);
       }
     }
+    if (failures.length) {
+      await refresh(quote.quote_number);
+      throw new Error(`Quote paid and invoice ${result.sale?.invoice_number} saved, but artwork availability could not be updated (${failures.join('; ')}). Update it in the artwork editor.`);
+    }
     await refresh(quote.quote_number, {
-      text: `Paid. Sale ${result.sale?.sale_number} and invoice ${result.sale?.invoice_number || result.quote?.invoice_number} created.${result.alreadyPaid ? ' (Already paid earlier; nothing new was created.)' : ''}`,
+      text: `Paid. ${(result.sales?.length || 1) > 1 ? `${result.sales.length} sales` : `Sale ${result.sale?.sale_number}`} and invoice ${result.sale?.invoice_number || result.quote?.invoice_number} created.${result.alreadyPaid ? ' (Already paid earlier; nothing new was created.)' : ''}`,
       kind: 'success'
     });
     if (window.VlementSales && result.sale?.sale_number && !result.alreadyPaid) {
@@ -287,15 +286,27 @@
   function renderForm() {
     formBox.replaceChildren();
     const form = element('form');
-    const select = element('select');
-    select.id = 'quote-artwork';
-    for (const artwork of artworks.filter(entry => entry.available)) {
-      const code = codes.get(artwork.slug);
-      const option = element('option', `${code ? `${code} · ` : ''}${artwork.title} · ${editionLabel(artwork) || 'Artwork'}`);
-      option.value = artwork.slug;
-      select.append(option);
-    }
-    const name = input('quote-name');
+    const pickers = element('div');
+    const makePicker = () => {
+      const select = element('select');
+      select.className = 'quote-artwork';
+      for (const artwork of artworks.filter(entry => entry.available)) {
+        const code = codes.get(artwork.slug);
+        const option = element('option', `${code ? `${code} · ` : ''}${artwork.title} · ${editionLabel(artwork) || 'Artwork'}`);
+        option.value = artwork.slug;
+        select.append(option);
+      }
+      return select;
+    };
+    const selectedSlugs = () => [...pickers.querySelectorAll('select')].map(entry => entry.value).filter(Boolean);
+    const selectedItems = () => [...pickers.children].map(row => {
+      const slug = row.querySelector('select').value;
+      const artwork = artworks.find(entry => entry.slug === slug);
+      const quantity = artwork?.editionType === 'open' ? Math.max(1, Math.min(20, Math.floor(Number(row.querySelector('input').value) || 1))) : 1;
+      return { artworkSlug: slug, quantity };
+    }).filter(entry => entry.artworkSlug);
+    const addRow = element('button', 'Add another artwork', 'btn');
+    addRow.type = 'button';
     name.required = true;
     name.maxLength = 200;
     const email = input('quote-email', 'email');
@@ -322,23 +333,55 @@
     const total = element('p', undefined, 'hint');
 
     const update = () => {
-      const artwork = artworks.find(entry => entry.slug === select.value);
-      const price = artwork ? parsePrice(artwork.price) : 0;
+      const price = selectedItems().reduce((sum, item) => {
+        const artwork = artworks.find(entry => entry.slug === item.artworkSlug);
+        return sum + (artwork ? parsePrice(artwork.price) * item.quantity : 0);
+      }, 0);
       const delivery = Math.max(0, Number(cost.value) || 0);
       total.textContent = `Artwork ${money(price)} + delivery ${money(delivery)} = total ${money(price + delivery)}`;
+    };
+    const addPicker = () => {
+      const row = element('div');
+      row.style.cssText = 'display:flex;gap:8px;align-items:center;margin-bottom:6px;flex-wrap:wrap';
+      const select = makePicker();
+      const quantity = input(undefined, 'number', '1');
+      quantity.min = '1';
+      quantity.max = '20';
+      quantity.step = '1';
+      quantity.title = 'Quantity (open editions only)';
+      quantity.style.width = '70px';
+      const syncQuantity = () => {
+        const artwork = artworks.find(entry => entry.slug === select.value);
+        quantity.hidden = artwork?.editionType !== 'open';
+        if (quantity.hidden) quantity.value = '1';
+        update();
+      };
+      select.addEventListener('change', syncQuantity);
+      quantity.addEventListener('input', update);
+      row.append(select, quantity);
+      if (pickers.children.length) {
+        const remove = element('button', 'Remove', 'btn');
+        remove.type = 'button';
+        remove.addEventListener('click', () => { row.remove(); update(); });
+        row.append(remove);
+      }
+      pickers.append(row);
+      syncQuantity();
     };
     method.addEventListener('change', () => {
       cost.value = DELIVERY[method.value].cost.toFixed(2);
       update();
     });
-    select.addEventListener('change', update);
+    addRow.addEventListener('click', addPicker);
     cost.addEventListener('input', update);
-    update();
+    addPicker();
 
     const submit = element('button', 'Create quote', 'btn primary');
     submit.type = 'submit';
+    const artworkField = createField('Artworks', pickers, 'Price comes from the artwork data. Artworks are not reserved. Each artwork can appear once; all items share one quote and one invoice.');
+    artworkField.append(addRow);
     form.append(
-      createField('Artwork', select, 'Price comes from the artwork data. The artwork is not reserved.'),
+      artworkField,
       createField('Customer name', name),
       createField('Customer email', email),
       createField('Address line 1', line1),
@@ -354,8 +397,14 @@
     );
     form.addEventListener('submit', async event => {
       event.preventDefault();
-      if (!select.value) {
+      const chosen = selectedItems();
+      const slugs = chosen.map(entry => entry.artworkSlug);
+      if (!slugs.length) {
         setStatus('No artworks are currently available to quote.', 'error');
+        return;
+      }
+      if (new Set(slugs).size !== slugs.length) {
+        setStatus('Each artwork can only appear once on a quote.', 'error');
         return;
       }
       submit.disabled = true;
@@ -374,7 +423,7 @@
           deliveryMethod: method.value,
           deliveryCost: Math.max(0, Number(cost.value) || 0),
           notes: notes.value.trim(),
-          items: [{ artworkSlug: select.value }]
+          items: chosen
         });
         formBox.hidden = true;
         await refresh(result.quote.quote_number, {

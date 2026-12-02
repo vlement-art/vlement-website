@@ -16,7 +16,22 @@ export interface ReceiptSale {
   status: 'active' | 'cancelled';
   invoice_number?: string | null;
   quote_number?: string | null;
+  // Further artworks on the same combined invoice/quote (the sale itself is the first item).
+  extra_items?: ReceiptExtraItem[];
 }
+
+export interface ReceiptExtraItem {
+  title: string;
+  type: CertificateType;
+  price: number;
+  detailLines: string[];
+}
+
+export const ITEM_TYPE_LABELS: Record<CertificateType, string> = {
+  original: 'Original',
+  limited_edition: 'Limited edition',
+  open_edition: 'Open edition',
+};
 
 export interface ReceiptArtwork {
   title: string;
@@ -56,17 +71,13 @@ export function renderReceipt(
   quote?: QuoteDocument,
 ): { html: string; text: string } {
   const heading = quote ? 'Quote' : 'Invoice';
-  const type = {
-    original: 'Original',
-    limited_edition: 'Limited edition',
-    open_edition: 'Open edition',
-  }[sale.item_type];
-  const price = new Intl.NumberFormat('en-GB', {
-    style: 'currency', currency: sale.currency,
-  }).format(sale.price);
+  const extras = sale.extra_items || [];
+  const type = [...new Set([sale.item_type, ...extras.map(item => item.type)])]
+    .map(value => ITEM_TYPE_LABELS[value]).join(', ');
+  const rowType = ITEM_TYPE_LABELS[sale.item_type];
   const money = new Intl.NumberFormat('en-GB', { style: 'currency', currency: sale.currency });
   const delivery = Number(sale.delivery) || 0;
-  const total = money.format(sale.price + delivery);
+  const total = money.format(sale.price + extras.reduce((sum, item) => sum + item.price, 0) + delivery);
   const [year, month, day] = sale.sale_date.split('-');
   const saleDate = `${day}-${month}-${year}`;
   const invoiceNumber = sale.invoice_number || sale.sale_number;
@@ -88,6 +99,10 @@ export function renderReceipt(
   const cancelled = sale.status === 'cancelled';
   const label = 'font-size:10px;letter-spacing:1.5px;text-transform:uppercase;color:#7b8794;margin:0 0 6px';
   const cell = 'padding:14px 16px;border-bottom:1px solid #e4e7eb;vertical-align:top';
+  const itemRow = (name: string, lines: string[], typeLabel: string, amount: number) =>
+    `<tr style="background:#f5f7fa"><td style="${cell}"><strong>${escapeHtml(name)}</strong>${lines.map(line => `<br><span style="color:#7b8794;font-size:12px">${escapeHtml(line)}</span>`).join('')}</td><td style="${cell}">${escapeHtml(typeLabel)}</td><td style="${cell};text-align:right">${escapeHtml(money.format(amount))}</td></tr>`;
+  const itemRows = itemRow(title, detailLines, rowType, sale.price)
+    + extras.map(item => itemRow(item.title, item.detailLines, ITEM_TYPE_LABELS[item.type], item.price)).join('');
   const logo = VAA_LOGO_DATA_URI
     ? `<td style="vertical-align:middle;padding-right:14px"><img src="${VAA_LOGO_DATA_URI}" alt="Visual Artists Association logo" style="width:46mm;height:auto;display:block"></td>`
     : '';
@@ -119,7 +134,7 @@ ${metaRow}
 </tr></table>
 <table role="presentation" style="border-collapse:collapse;width:100%;margin-top:36px;font-size:14px">
 <tr style="background:#2f4858;color:#fff"><th style="padding:12px 16px;text-align:left;font-size:11px;letter-spacing:1.5px">DESCRIPTION</th><th style="padding:12px 16px;text-align:left;font-size:11px;letter-spacing:1.5px">TYPE</th><th style="padding:12px 16px;text-align:right;font-size:11px;letter-spacing:1.5px">AMOUNT</th></tr>
-<tr style="background:#f5f7fa"><td style="${cell}"><strong>${escapeHtml(title)}</strong>${detailLines.map(line => `<br><span style="color:#7b8794;font-size:12px">${escapeHtml(line)}</span>`).join('')}</td><td style="${cell}">${escapeHtml(type)}</td><td style="${cell};text-align:right">${escapeHtml(money.format(sale.price))}</td></tr>
+${itemRows}
 <tr style="background:#fff"><td style="${cell}">Delivery</td><td style="${cell}"></td><td style="${cell};text-align:right">${escapeHtml(money.format(delivery))}</td></tr>
 </table>
 ${notes ? `<p style="margin:16px 0 0;font-size:12px;color:#7b8794;white-space:pre-wrap">Notes: ${escapeHtml(notes)}</p>` : ''}
@@ -140,6 +155,7 @@ ${notes ? `<p style="margin:16px 0 0;font-size:12px;color:#7b8794;white-space:pr
     ...(quote ? [`Valid until: ${quote.validUntil}`] : []),
     `Item type: ${type}`,
     '', `${title}${detailLines.length ? ` (${detailLines.join(', ')})` : ''}: ${money.format(sale.price)}`,
+    ...extras.map(item => `${item.title}${item.detailLines.length ? ` (${item.detailLines.join(', ')})` : ''}: ${money.format(item.price)}`),
     `Delivery: ${money.format(delivery)}`,
     `Total due: ${total}`,
     ...(notes ? ['', `Notes: ${notes}`] : []),

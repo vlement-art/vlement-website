@@ -210,6 +210,75 @@ describe('mark as paid', () => {
     expect(html).toContain(`Quote reference: ${number}`);
   });
 
+  it('combines several artworks into one invoice number, one sale each, delivery once', async () => {
+    stubExternalApis();
+    const created = await createQuote('test-print', { items: [{ artworkSlug: 'test-print' }, { artworkSlug: 'test-original' }] });
+    expect(created.items).toHaveLength(2);
+    expect(created.quote.subtotal).toBe(1620);
+    expect(created.quote.total).toBe(1626.75);
+    const duplicate = await call('/api/admin/quotes', 'POST', quoteBody('test-print', { items: [{ artworkSlug: 'test-print' }, { artworkSlug: 'test-print' }] }));
+    expect(duplicate.status).toBe(400);
+
+    const number = created.quote.quote_number;
+    const doc = await (await call(`/api/admin/quotes/document?quoteNumber=${number}`, 'GET')).text();
+    expect(doc).toContain('Test original');
+
+    const paidResponse = await call('/api/admin/quotes/paid', 'POST', { quoteNumber: number });
+    expect(paidResponse.status).toBe(201);
+    const paid = await paidResponse.json() as { quote: { invoice_number: string }; sale: { sale_number: string }; sales: unknown[] };
+    expect(paid.sales).toHaveLength(2);
+    await call('/api/admin/quotes/paid', 'POST', { quoteNumber: number });
+
+    const sales = await env.DB.prepare('SELECT invoice_number, delivery, price FROM sales WHERE notes = ? ORDER BY rowid')
+      .bind(`Quote ${number}`).all<{ invoice_number: string; delivery: number; price: number }>();
+    expect(sales.results).toHaveLength(2);
+    expect(new Set(sales.results.map(row => row.invoice_number)).size).toBe(1);
+    expect(sales.results[0].invoice_number).toBe(paid.quote.invoice_number);
+    expect(sales.results.map(row => row.delivery)).toEqual([6.75, 0]);
+
+    const html = await (await call(`/api/admin/sales/receipt?saleNumber=${paid.sale.sale_number}`, 'GET')).text();
+    expect(html).toContain('Test original');
+    expect(html).toContain('1,626.75');
+  });
+
+  it('assigns edition numbers per item, supports open edition quantity, and rejects quantity on originals', async () => {
+    stubExternalApis();
+    const bad = await call('/api/admin/quotes', 'POST', quoteBody('test-original', { items: [{ artworkSlug: 'test-original', quantity: 2 }] }));
+    expect(bad.status).toBe(400);
+    const created = await createQuote('test-print', { items: [{ artworkSlug: 'test-limited' }, { artworkSlug: 'test-print', quantity: 2 }] });
+    expect(created.quote.subtotal).toBe(540);
+    const number = created.quote.quote_number;
+    const response = await call('/api/admin/quotes/paid', 'POST', { quoteNumber: number });
+    expect(response.status).toBe(201);
+    const sales = await env.DB.prepare('SELECT artwork_slug, item_type, edition_number, invoice_number, delivery FROM sales WHERE notes = ? ORDER BY rowid')
+      .bind(`Quote ${number}`).all<{ artwork_slug: string; edition_number: number | null; invoice_number: string; delivery: number }>();
+    expect(sales.results.map(row => row.artwork_slug)).toEqual(['test-limited', 'test-print', 'test-print']);
+    expect(sales.results[0].edition_number).toBeGreaterThanOrEqual(1);
+    expect(sales.results[1].edition_number).toBeNull();
+    expect(new Set(sales.results.map(row => row.invoice_number)).size).toBe(1);
+    expect(sales.results.map(row => row.delivery)).toEqual([6.75, 0, 0]);
+  });
+
+  it('creates nothing and names the item when one item cannot be sold', async () => {
+    stubExternalApis();
+    const blocked = await createQuote('test-print', { items: [{ artworkSlug: 'test-print' }, { artworkSlug: 'test-original' }] });
+    const other = await createQuote('test-original');
+    // Earlier tests may already have sold the original; either way it must be sold before the blocked quote is paid.
+    await call('/api/admin/quotes/paid', 'POST', { quoteNumber: other.quote.quote_number });
+    const soldCount = await env.DB.prepare("SELECT COUNT(*) AS n FROM sales WHERE artwork_slug = 'test-original' AND status = 'active'").first<{ n: number }>();
+    expect(soldCount?.n).toBeGreaterThan(0);
+
+    const response = await call('/api/admin/quotes/paid', 'POST', { quoteNumber: blocked.quote.quote_number });
+    expect(response.status).toBe(409);
+    expect((await response.json() as { error: string }).error).toContain('Test original');
+    const count = await env.DB.prepare('SELECT COUNT(*) AS n FROM sales WHERE notes = ?')
+      .bind(`Quote ${blocked.quote.quote_number}`).first<{ n: number }>();
+    expect(count?.n).toBe(0);
+    const detail = await (await call(`/api/admin/quotes/detail?quoteNumber=${blocked.quote.quote_number}`, 'GET')).json() as { quote: { status: string; invoice_number: string | null } };
+    expect(detail.quote.status).toBe('open');
+    expect(detail.quote.invoice_number).toBeNull();
+  });
+
   it('refuses expired and cancelled quotes until they are reopened', async () => {
     stubExternalApis();
     const created = await createQuote('test-print');

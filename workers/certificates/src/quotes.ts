@@ -1,6 +1,6 @@
 import QRCode from 'qrcode/lib/core/qrcode';
 import { renderReceipt } from './receipt';
-import type { ReceiptSale } from './receipt';
+import type { ReceiptExtraItem, ReceiptSale } from './receipt';
 import { ensureInvoiceNumber } from './invoice-number';
 import type { CertificateType, Env } from './types';
 
@@ -8,6 +8,8 @@ export const QUOTE_VALID_DAYS = 7;
 const DAY_MS = 24 * 60 * 60 * 1000;
 const deliveryMethods = ['uk_print', 'original', 'international', 'other'] as const;
 const quoteNumberPattern = /^Q-\d{6}$/;
+const MAX_QUOTE_ITEMS = 10;
+const MAX_QUANTITY = 20;
 
 export class QuoteError extends Error {
   constructor(public status: 400 | 404 | 409 | 502, message: string) {
@@ -87,6 +89,7 @@ interface QuoteItemRow {
   size_medium: string;
   unit_price: number;
   quantity: number;
+  sale_id: string | null;
 }
 
 const quoteColumns = `id, quote_number, status, created_at, expires_at, paid_at, cancelled_at,
@@ -164,8 +167,8 @@ async function loadQuote(env: Env, quoteNumber: string): Promise<{ quote: QuoteR
     .bind(quoteNumber).first<QuoteRow>();
   if (!quote) throw new QuoteError(404, 'Quote not found.');
   const items = await env.DB.prepare(
-    `SELECT id, artwork_slug, artwork_code, title, edition_type, edition_label, size_medium, unit_price, quantity
-       FROM quote_items WHERE quote_id = ? ORDER BY id`,
+    `SELECT id, artwork_slug, artwork_code, title, edition_type, edition_label, size_medium, unit_price, quantity, sale_id
+       FROM quote_items WHERE quote_id = ? ORDER BY rowid`,
   ).bind(quote.id).all<QuoteItemRow>();
   return { quote, items: items.results };
 }
@@ -230,13 +233,23 @@ function validateCreate(input: unknown) {
   if (typeof costInput !== 'number' || !Number.isFinite(costInput) || costInput < 0 || costInput > 100000) {
     throw new QuoteError(400, 'Enter a valid delivery cost.');
   }
-  if (!Array.isArray(body.items) || body.items.length !== 1) {
-    throw new QuoteError(400, 'Choose exactly one artwork for the quote.');
+  if (!Array.isArray(body.items) || body.items.length < 1 || body.items.length > MAX_QUOTE_ITEMS) {
+    throw new QuoteError(400, `Choose between 1 and ${MAX_QUOTE_ITEMS} artworks for the quote.`);
   }
-  const item = body.items[0] as Record<string, unknown> | null;
-  const slug = item && typeof item === 'object' ? item.artworkSlug : undefined;
-  if (typeof slug !== 'string' || !/^[a-z0-9]+(?:-[a-z0-9]+)*$/.test(slug) || slug.length > 120) {
-    throw new QuoteError(400, 'Choose a valid artwork.');
+  const requested = body.items.map(entry => {
+    const record = entry && typeof entry === 'object' ? entry as Record<string, unknown> : {};
+    const slug = record.artworkSlug;
+    if (typeof slug !== 'string' || !/^[a-z0-9]+(?:-[a-z0-9]+)*$/.test(slug) || slug.length > 120) {
+      throw new QuoteError(400, 'Choose a valid artwork.');
+    }
+    const quantity = record.quantity === undefined ? 1 : record.quantity;
+    if (typeof quantity !== 'number' || !Number.isInteger(quantity) || quantity < 1 || quantity > MAX_QUANTITY) {
+      throw new QuoteError(400, `Enter a quantity between 1 and ${MAX_QUANTITY}.`);
+    }
+    return { slug, quantity };
+  });
+  if (new Set(requested.map(entry => entry.slug)).size !== requested.length) {
+    throw new QuoteError(400, 'Each artwork can only appear once on a quote.');
   }
   return {
     customerName,
@@ -251,25 +264,32 @@ function validateCreate(input: unknown) {
     notes,
     deliveryMethod,
     deliveryCost: round2(costInput),
-    artworkSlug: slug,
+    requested,
   };
 }
 
 async function createQuote(request: Request, env: Env, deps: QuoteDeps): Promise<Response> {
   const input = validateCreate(deps.parseJson(await request.text()));
   // Price, title and edition always come from the artwork data, never from the browser.
-  const artwork = await deps.getArtwork(request, env, input.artworkSlug);
-  if (!artwork.available) throw new QuoteError(400, 'This artwork is not currently available for sale.');
-  const unitPrice = parsePrice(artwork.price);
-  const editionType = ['original', 'limited', 'open'].includes(artwork.editionType) ? artwork.editionType : 'original';
-  const codeRow = await env.DB.prepare('SELECT artwork_code FROM artwork_codes WHERE artwork_slug = ?')
-    .bind(input.artworkSlug).first<{ artwork_code: string }>();
+  const lines = [];
+  for (const { slug, quantity } of input.requested) {
+    const artwork = await deps.getArtwork(request, env, slug);
+    if (!artwork.available) throw new QuoteError(400, `"${artwork.title}" is not currently available for sale.`);
+    const editionType = ['original', 'limited', 'open'].includes(artwork.editionType) ? artwork.editionType : 'original';
+    if (editionType !== 'open' && quantity !== 1) {
+      throw new QuoteError(400, `"${artwork.title}" can only be added once. Only open editions can have a quantity.`);
+    }
+    const codeRow = await env.DB.prepare('SELECT artwork_code FROM artwork_codes WHERE artwork_slug = ?')
+      .bind(slug).first<{ artwork_code: string }>();
+    lines.push({ slug, quantity, artwork, editionType, code: codeRow?.artwork_code || null, unitPrice: parsePrice(artwork.price) });
+  }
+  const subtotal = round2(lines.reduce((sum, line) => sum + line.unitPrice * line.quantity, 0));
 
   const now = new Date();
   const expires = new Date(now.getTime() + QUOTE_VALID_DAYS * DAY_MS);
   const id = crypto.randomUUID();
-  const total = round2(unitPrice + input.deliveryCost);
-  // One batch (a transaction): the counter and the quote row move together, so a number is never reused.
+  const total = round2(subtotal + input.deliveryCost);
+  // One batch (a transaction): the counter, the quote row and its items move together, so a number is never reused.
   const results = await env.DB.batch([
     env.DB.prepare('UPDATE quote_counter SET last_value = last_value + 1 WHERE id = 1'),
     env.DB.prepare(
@@ -282,17 +302,17 @@ async function createQuote(request: Request, env: Env, deps: QuoteDeps): Promise
     ).bind(
       id, now.toISOString(), expires.toISOString(), input.customerName, input.customerEmail,
       input.address.line1, input.address.line2, input.address.city, input.address.postcode, input.address.country,
-      input.notes, input.deliveryMethod, input.deliveryCost, unitPrice, total, env.ALLOWED_GITHUB_USER_ID || '',
+      input.notes, input.deliveryMethod, input.deliveryCost, subtotal, total, env.ALLOWED_GITHUB_USER_ID || '',
     ),
-    env.DB.prepare(
+    ...lines.map(line => env.DB.prepare(
       `INSERT INTO quote_items
          (id, quote_id, artwork_slug, artwork_code, title, edition_type, edition_label, size_medium, unit_price, quantity)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 1)`,
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
     ).bind(
-      crypto.randomUUID(), id, input.artworkSlug, codeRow?.artwork_code || null, artwork.title, editionType,
-      editionLabel(editionType, artwork.editionSize),
-      [artwork.dimensions, artwork.medium].filter(Boolean).join(' \u00b7 '), unitPrice,
-    ),
+      crypto.randomUUID(), id, line.slug, line.code, line.artwork.title, line.editionType,
+      editionLabel(line.editionType, line.artwork.editionSize),
+      [line.artwork.dimensions, line.artwork.medium].filter(Boolean).join(' \u00b7 '), line.unitPrice, line.quantity,
+    )),
   ]);
   if (results.some(result => !result.success)) throw new Error('Could not create the quote.');
   const created = await env.DB.prepare(`SELECT ${quoteColumns} FROM quotes WHERE id = ?`).bind(id).first<QuoteRow>();
@@ -312,7 +332,8 @@ async function listQuotes(env: Env, url: URL): Promise<Response> {
   const { results } = await env.DB.prepare(
     `SELECT ${quoteColumns},
             (SELECT title FROM quote_items WHERE quote_id = quotes.id LIMIT 1) AS item_title,
-            (SELECT artwork_code FROM quote_items WHERE quote_id = quotes.id LIMIT 1) AS item_code
+            (SELECT artwork_code FROM quote_items WHERE quote_id = quotes.id LIMIT 1) AS item_code,
+            (SELECT COUNT(*) FROM quote_items WHERE quote_id = quotes.id) AS item_count
        FROM quotes ORDER BY created_at DESC, id DESC LIMIT ? OFFSET ?`,
   ).bind(perPage, (page - 1) * perPage).all();
   const count = await env.DB.prepare('SELECT COUNT(*) AS total FROM quotes').first<{ total: number }>();
@@ -378,7 +399,6 @@ export async function markQuotePaid(
   env: Env,
   deps: QuoteDeps,
   quoteNumber: string,
-  editionNumberInput?: unknown,
 ): Promise<Response> {
   const loaded = await loadQuote(env, quoteNumber);
   const { quote } = loaded;
@@ -393,84 +413,154 @@ export async function markQuotePaid(
     `UPDATE quotes SET paid_at = ? WHERE id = ? AND status = 'open' AND paid_at IS NULL`,
   ).bind(new Date().toISOString(), quote.id).run();
   if (!Number(claim.meta?.changes || 0)) {
-    // A previous attempt may have created the sale and stopped before finishing: complete it.
-    const existing = await env.DB.prepare('SELECT id, sale_number FROM sales WHERE notes = ?')
-      .bind(saleNote).first<{ id: string; sale_number: string }>();
+    // A previous attempt may have created some sales and stopped before finishing: complete it.
+    const existing = await env.DB.prepare('SELECT id FROM sales WHERE notes = ? LIMIT 1')
+      .bind(saleNote).first<{ id: string }>();
     if (!existing) throw new QuoteError(409, 'This quote is already being marked as paid. Reload and check its status.');
-    return finishPayment(env, quote, existing, false);
+    return completePayment(request, env, deps, quote, loaded.items, false);
   }
-
-  const item = loaded.items[0];
-  let created: Awaited<ReturnType<QuoteDeps['createSale']>>;
-  try {
-    let editionNumber: number | null = null;
-    if (item.edition_type === 'limited') {
-      if (editionNumberInput !== undefined && editionNumberInput !== null && editionNumberInput !== '') {
-        if (!Number.isInteger(editionNumberInput) || Number(editionNumberInput) < 1) {
-          throw new QuoteError(400, 'Enter a valid edition number.');
-        }
-        editionNumber = Number(editionNumberInput);
-      } else {
-        // Same rule the sale form uses: the lowest edition number not yet sold.
-        const artwork = await deps.getArtwork(request, env, item.artwork_slug);
-        const sold = await env.DB.prepare(
-          `SELECT edition_number FROM sales
-            WHERE artwork_slug = ? AND item_type = 'limited_edition' AND status = 'active'`,
-        ).bind(item.artwork_slug).all<{ edition_number: number }>();
-        const taken = new Set(sold.results.map(row => row.edition_number));
-        for (let n = 1; n <= Number(artwork.editionSize || 0); n++) {
-          if (!taken.has(n)) { editionNumber = n; break; }
-        }
-        if (editionNumber === null) throw new QuoteError(409, 'Every edition number for this artwork is already sold.');
-      }
-    }
-    created = await deps.createSale(request, env, {
-      artworkSlug: item.artwork_slug,
-      itemType: item.edition_type === 'limited' ? 'limited_edition' : item.edition_type === 'open' ? 'open_edition' : 'original',
-      editionNumber,
-      buyerName: quote.customer_name,
-      buyerEmail: quote.customer_email,
-      saleDate: new Date().toISOString().slice(0, 10),
-      price: item.unit_price,
-      delivery: quote.delivery_cost,
-      currency: quote.currency,
-      notes: saleNote,
-    });
-  } catch (error) {
-    await env.DB.prepare('UPDATE quotes SET paid_at = NULL WHERE id = ? AND status = \'open\'').bind(quote.id).run();
-    throw error;
-  }
-  return finishPayment(env, quote, {
-    id: String(created.inserted.id),
-    sale_number: String(created.inserted.sale_number),
-  }, true, created.artworkAvailable);
+  return completePayment(request, env, deps, quote, loaded.items, true);
 }
 
-async function finishPayment(
+// One sale per artwork through the shared createSale path, then ONE invoice number shared by all of them.
+async function completePayment(
+  request: Request,
   env: Env,
+  deps: QuoteDeps,
   quote: QuoteRow,
-  sale: { id: string; sale_number: string },
-  created: boolean,
-  artworkAvailable?: boolean,
+  items: QuoteItemRow[],
+  fresh: boolean,
 ): Promise<Response> {
-  const invoiceNumber = await ensureInvoiceNumber(env.DB, sale.sale_number);
+  const saleNote = `Quote ${quote.quote_number}`;
+  const sales: { id: string; sale_number: string }[] = [];
+  const availability: { slug: string; artworkAvailable: boolean }[] = [];
+  const createdIds: string[] = [];
+  const itemTypeOf = (item: QuoteItemRow): CertificateType =>
+    item.edition_type === 'limited' ? 'limited_edition' : item.edition_type === 'open' ? 'open_edition' : 'original';
+
+  // Sales already recorded for this quote (an earlier attempt may have stopped part way).
+  const recorded = new Map<string, { id: string; sale_number: string }[]>();
+  for (const item of items) {
+    if (recorded.has(item.artwork_slug)) continue;
+    const { results } = await env.DB.prepare('SELECT id, sale_number FROM sales WHERE notes = ? AND artwork_slug = ? ORDER BY rowid')
+      .bind(saleNote, item.artwork_slug).all<{ id: string; sale_number: string }>();
+    recorded.set(item.artwork_slug, results);
+  }
+
+  // All-or-nothing, step 1: check every missing item before creating anything, and name the item that fails.
+  for (const item of items) {
+    const missing = item.quantity - (recorded.get(item.artwork_slug)?.length || 0);
+    if (missing <= 0) continue;
+    const artwork = await deps.getArtwork(request, env, item.artwork_slug);
+    if (!artwork.available) {
+      throw new QuoteError(409, `"${item.title}" is no longer available, so nothing was created. Cancel the quote or remove that artwork.`);
+    }
+    if (item.edition_type === 'original') {
+      const sold = await env.DB.prepare(
+        `SELECT COUNT(*) AS n FROM sales WHERE artwork_slug = ? AND item_type = 'original' AND status = 'active'`,
+      ).bind(item.artwork_slug).first<{ n: number }>();
+      if (Number(sold?.n || 0) > 0) throw new QuoteError(409, `"${item.title}" has already been sold, so nothing was created.`);
+    }
+    if (item.edition_type === 'limited') {
+      const sold = await env.DB.prepare(
+        `SELECT COUNT(*) AS n FROM sales WHERE artwork_slug = ? AND item_type = 'limited_edition' AND status = 'active'`,
+      ).bind(item.artwork_slug).first<{ n: number }>();
+      if (Number(sold?.n || 0) + missing > Number(artwork.editionSize || 0)) {
+        throw new QuoteError(409, `Every edition number for "${item.title}" is already sold, so nothing was created.`);
+      }
+    }
+  }
+
+  // Step 2: create the sales. If one still fails, remove what this attempt created so nothing is left half done.
+  try {
+    for (const item of items) {
+      for (let unit = 0; unit < item.quantity; unit++) {
+        const existing = recorded.get(item.artwork_slug)?.[unit];
+        if (existing) {
+          sales.push(existing);
+          continue;
+        }
+        let editionNumber: number | null = null;
+        if (item.edition_type === 'limited') {
+          // Same rule the sale form uses: the lowest edition number not yet sold.
+          const artwork = await deps.getArtwork(request, env, item.artwork_slug);
+          const sold = await env.DB.prepare(
+            `SELECT edition_number FROM sales
+              WHERE artwork_slug = ? AND item_type = 'limited_edition' AND status = 'active'`,
+          ).bind(item.artwork_slug).all<{ edition_number: number }>();
+          const taken = new Set(sold.results.map(row => row.edition_number));
+          for (let n = 1; n <= Number(artwork.editionSize || 0); n++) {
+            if (!taken.has(n)) { editionNumber = n; break; }
+          }
+          if (editionNumber === null) throw new QuoteError(409, `Every edition number for "${item.title}" is already sold.`);
+        }
+        let created: Awaited<ReturnType<QuoteDeps['createSale']>>;
+        try {
+          created = await deps.createSale(request, env, {
+            artworkSlug: item.artwork_slug,
+            itemType: itemTypeOf(item),
+            editionNumber,
+            buyerName: quote.customer_name,
+            buyerEmail: quote.customer_email,
+            saleDate: new Date().toISOString().slice(0, 10),
+            price: item.unit_price,
+            // Delivery is counted once, on the first sale.
+            delivery: sales.length === 0 ? quote.delivery_cost : 0,
+            currency: quote.currency,
+            notes: saleNote,
+          });
+        } catch (error) {
+          throw new QuoteError(409, `Could not record "${item.title}": ${error instanceof Error ? error.message : 'unknown error'}. Nothing was created.`);
+        }
+        const sale = { id: String(created.inserted.id), sale_number: String(created.inserted.sale_number) };
+        createdIds.push(sale.id);
+        sales.push(sale);
+        availability.push({ slug: item.artwork_slug, artworkAvailable: created.artworkAvailable });
+      }
+    }
+  } catch (error) {
+    for (const id of createdIds) {
+      await env.DB.batch([
+        env.DB.prepare('DELETE FROM sales_audit_log WHERE sale_id = ?').bind(id),
+        env.DB.prepare('DELETE FROM sales WHERE id = ?').bind(id),
+      ]);
+    }
+    // Only release the claim when no earlier attempt had already recorded sales.
+    if (![...recorded.values()].some(list => list.length)) {
+      await env.DB.prepare('UPDATE quotes SET paid_at = NULL WHERE id = ? AND status = \'open\'').bind(quote.id).run();
+    }
+    throw error;
+  }
+  let cursor = 0;
+  for (const item of items) {
+    await env.DB.prepare('UPDATE quote_items SET sale_id = ? WHERE id = ?').bind(sales[cursor].id, item.id).run();
+    cursor += item.quantity;
+  }
+
+  const invoiceNumber = await ensureInvoiceNumber(env.DB, sales[0].sale_number);
+  for (const sale of sales.slice(1)) {
+    await env.DB.prepare('UPDATE sales SET invoice_number = ? WHERE id = ?').bind(invoiceNumber, sale.id).run();
+  }
   await env.DB.prepare(
     `UPDATE quotes SET status = 'paid', paid_at = COALESCE(paid_at, ?), sale_id = ?, invoice_number = ?
       WHERE id = ? AND status = 'open'`,
-  ).bind(new Date().toISOString(), sale.id, invoiceNumber, quote.id).run();
+  ).bind(new Date().toISOString(), sales[0].id, invoiceNumber, quote.id).run();
   const loaded = await loadQuote(env, quote.quote_number);
   return Response.json({
     ...loaded,
-    sale: { id: sale.id, sale_number: sale.sale_number, invoice_number: invoiceNumber },
-    ...(artworkAvailable === undefined ? {} : { artworkAvailable }),
-    alreadyPaid: !created,
-  }, { status: created ? 201 : 200 });
+    sale: { id: sales[0].id, sale_number: sales[0].sale_number, invoice_number: invoiceNumber },
+    sales,
+    availability,
+    alreadyPaid: !(fresh || createdIds.length > 0),
+  }, { status: fresh || createdIds.length > 0 ? 201 : 200 });
 }
 
 async function quoteDocument(env: Env, quoteNumber: string): Promise<Response> {
   const missing = (['SELLER_NAME', 'SELLER_WEBSITE', 'SELLER_EMAIL'] as const).filter(name => !env[name]?.trim());
   if (missing.length) throw new QuoteError(409, `Quote seller settings missing: ${missing.join(', ')}.`);
-  const { quote, items } = await loadQuote(env, quoteNumber);
+  const { quote, items: quoteItems } = await loadQuote(env, quoteNumber);
+  // Each unit is its own row, exactly as the paid invoice lists one sale per unit.
+  const items = quoteItems.flatMap(entry => Array.from({ length: entry.quantity }, () => entry));
   const item = items[0];
   const sale: ReceiptSale = {
     sale_number: quote.quote_number,
@@ -486,6 +576,12 @@ async function quoteDocument(env: Env, quoteNumber: string): Promise<Response> {
     notes: '',
     status: quote.status === 'cancelled' ? 'cancelled' : 'active',
     invoice_number: quote.quote_number,
+    extra_items: items.slice(1).map(extra => ({
+      title: extra.title,
+      type: (extra.edition_type === 'limited' ? 'limited_edition' : extra.edition_type === 'open' ? 'open_edition' : 'original') as ReceiptExtraItem['type'],
+      price: extra.unit_price,
+      detailLines: [extra.artwork_code, extra.edition_label, extra.size_medium].filter((line): line is string => Boolean(line)),
+    })),
   };
   const document = renderReceipt(sale, {
     title: item.title,
@@ -540,7 +636,7 @@ export async function handleQuoteRequest(
       return await setPaymentLink(env, quoteNumber, input);
     }
     if (request.method === 'POST' && path === '/api/admin/quotes/paid') {
-      return await markQuotePaid(request, env, deps, quoteNumber, input.editionNumber);
+      return await markQuotePaid(request, env, deps, quoteNumber);
     }
     return Response.json({ error: 'Not found.' }, { status: 404 });
   } catch (error) {

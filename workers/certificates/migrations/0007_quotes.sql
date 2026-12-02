@@ -38,9 +38,15 @@ CREATE TABLE quote_items (
   edition_label TEXT NOT NULL,
   size_medium TEXT NOT NULL DEFAULT '',
   unit_price REAL NOT NULL CHECK (unit_price >= 0),
-  quantity INTEGER NOT NULL DEFAULT 1 CHECK (quantity >= 1)
+  quantity INTEGER NOT NULL DEFAULT 1 CHECK (quantity >= 1),
+  sale_id TEXT REFERENCES sales(id)
 );
 CREATE INDEX quote_items_by_quote ON quote_items (quote_id);
+
+-- A combined invoice covers several sales (one per artwork), so they share one invoice number.
+-- Uniqueness is still guaranteed by the invoice counter.
+DROP INDEX idx_sales_invoice_number;
+CREATE INDEX idx_sales_invoice_number ON sales(invoice_number) WHERE invoice_number IS NOT NULL;
 
 -- A single counter row; the first quote is Q-000389. Numbers are never reused.
 CREATE TABLE quote_counter (

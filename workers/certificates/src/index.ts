@@ -4,8 +4,9 @@ import { D1BackupWorkflow } from './backup-workflow';
 import { handleArtworkCodeRequest } from './artwork-codes';
 import { renderReceipt } from './receipt';
 import { ensureInvoiceNumber } from './invoice-number';
+import { expireOpenQuotes, handleQuoteRequest } from './quotes';
 import { invoiceFileName, renderInvoicePdf } from './invoice-pdf';
-import type { ReceiptSale } from './receipt';
+import type { ReceiptExtraItem, ReceiptSale } from './receipt';
 export { D1BackupWorkflow };
 
 const certificateTypes = certificateConfig.certificateTypes as Record<
@@ -32,6 +33,8 @@ interface ArtworkForSale {
   editionType: string;
   editionSize: number | null;
   price: string;
+  medium?: string;
+  dimensions?: string;
   soldEditionNumbers?: number[];
 }
 
@@ -265,8 +268,38 @@ async function receiptArtwork(request: Request, env: Env, slug: string) {
 async function receiptSale(env: Env, saleNumber: string): Promise<ReceiptSale | null> {
   return env.DB.prepare(
     `SELECT sale_number, artwork_slug, item_type, edition_number, buyer_name, buyer_email,
-            sale_date, price, delivery, currency, notes, status, invoice_number FROM sales WHERE sale_number = ?`,
+            sale_date, price, delivery, currency, notes, status, invoice_number,
+            (SELECT quote_number FROM quotes
+              WHERE quotes.sale_id = sales.id
+                 OR (sales.invoice_number IS NOT NULL AND quotes.invoice_number = sales.invoice_number)) AS quote_number
+       FROM sales WHERE sale_number = ?`,
   ).bind(saleNumber).first<ReceiptSale>();
+}
+
+// A multi-item quote creates one sale per artwork under one shared invoice number.
+// Any of those sales renders the same combined invoice: the first sale is the main row, the rest are extra items.
+async function combinedReceiptSale(request: Request, env: Env, sale: ReceiptSale): Promise<ReceiptSale> {
+  if (!sale.invoice_number) return sale;
+  const { results } = await env.DB.prepare('SELECT sale_number FROM sales WHERE invoice_number = ? ORDER BY rowid')
+    .bind(sale.invoice_number).all<{ sale_number: string }>();
+  if (results.length < 2) return sale;
+  const primary = results[0].sale_number === sale.sale_number ? sale : await receiptSale(env, results[0].sale_number);
+  if (!primary) return sale;
+  const extra_items: ReceiptExtraItem[] = [];
+  for (const row of results.slice(1)) {
+    const other = await receiptSale(env, row.sale_number);
+    if (!other || other.status === 'cancelled') continue;
+    const artwork = await receiptArtwork(request, env, other.artwork_slug);
+    extra_items.push({
+      title: artwork.title,
+      type: other.item_type,
+      price: other.price,
+      detailLines: other.item_type === 'limited_edition' && other.edition_number
+        ? [`Edition ${other.edition_number}${artwork.editionSize ? ` of ${artwork.editionSize}` : ''}`]
+        : [],
+    });
+  }
+  return { ...primary, extra_items };
 }
 
 function missingSellerVariables(env: Env): string[] {
@@ -288,8 +321,9 @@ async function handleReceipt(request: Request, env: Env, path: string): Promise<
   if (typeof number !== 'string' || !number.trim() || number.length > 40) {
     return jsonResponse({ error: 'Enter a valid sale number.' }, 400);
   }
-  const sale = await receiptSale(env, number.trim());
-  if (!sale) return jsonResponse({ error: 'Sale not found.' }, 404);
+  const baseSale = await receiptSale(env, number.trim());
+  if (!baseSale) return jsonResponse({ error: 'Sale not found.' }, 404);
+  let sale: ReceiptSale = baseSale;
   if (path.endsWith('/printed') && request.method === 'POST') {
     const updated = await env.DB.prepare(
       'UPDATE sales SET receipt_printed_at = ? WHERE sale_number = ? RETURNING *',
@@ -301,6 +335,7 @@ async function handleReceipt(request: Request, env: Env, path: string): Promise<
     return jsonResponse({ error: `Invoice seller settings missing: ${missingSeller.join(', ')}.` }, 503);
   }
   sale.invoice_number = await ensureInvoiceNumber(env.DB, sale.sale_number);
+  sale = await combinedReceiptSale(request, env, sale);
   if (path.endsWith('/email') && request.method === 'POST') {
     if (sale.status === 'cancelled' && input.confirmCancelled !== true) {
       return jsonResponse({ error: 'Confirm before emailing a cancelled invoice.' }, 400);
@@ -432,6 +467,8 @@ async function getArtworkForSale(
     editionType: data.editionType || (data.category === 'Print' ? 'open' : 'original'),
     editionSize: Number.isInteger(editionSize) && editionSize > 0 ? editionSize : null,
     price: data.price || '',
+    medium: data.medium || '',
+    dimensions: data.dimensions || '',
   };
 }
 
@@ -499,6 +536,16 @@ async function enforceSalesRateLimit(env: Env): Promise<void> {
 async function recordSale(request: Request, env: Env): Promise<Response> {
   const body = parseJson(await request.text());
   const sale = validateSaleRequest(body);
+  const { inserted, artworkAvailable } = await createSale(request, env, sale);
+  return jsonResponse({ sale: inserted, artworkAvailable }, 201);
+}
+
+// Single code path for creating a sale; used by "Record a sale" and by quotes (mark as paid).
+async function createSale(
+  request: Request,
+  env: Env,
+  sale: ReturnType<typeof validateSaleRequest>,
+): Promise<{ inserted: Record<string, unknown>; artworkAvailable: boolean }> {
   const artwork = await getArtworkForSale(request, env, sale.artworkSlug);
   if (!artwork.available) throw new Error('This artwork is not currently available for sale.');
   const expectedType = artwork.editionType === 'limited'
@@ -603,7 +650,7 @@ async function recordSale(request: Request, env: Env): Promise<Response> {
   } else {
     artworkAvailable = Boolean(artwork.available);
   }
-  return jsonResponse({ sale: inserted, artworkAvailable }, 201);
+  return { inserted, artworkAvailable };
 }
 
 async function cancelSale(request: Request, env: Env): Promise<Response> {
@@ -1090,8 +1137,17 @@ async function adminRoute(request: Request, env: Env, path: string): Promise<Res
     return handleArtworkCodeRequest(request, env);
   }
 
-  if (path === '/api/admin/sales' || path.startsWith('/api/admin/sales/')) {
+  if (path === '/api/admin/sales' || path.startsWith('/api/admin/sales/')
+    || path === '/api/admin/quotes' || path.startsWith('/api/admin/quotes/')) {
     await enforceSalesRateLimit(env);
+  }
+
+  if (path === '/api/admin/quotes' || path.startsWith('/api/admin/quotes/')) {
+    return handleQuoteRequest(request, env, path, {
+      getArtwork: getArtworkForSale,
+      createSale,
+      parseJson,
+    });
   }
 
   if ((request.method === 'GET' && ['/api/admin/sales/receipt', '/api/admin/sales/invoice-pdf'].includes(path))
@@ -1775,6 +1831,11 @@ async function pdfRoute(request: Request, env: Env): Promise<Response> {
 }
 
 export default {
+  // Daily cron (see wrangler.jsonc): expire open quotes past their date.
+  async scheduled(_controller: ScheduledController, env: Env): Promise<void> {
+    await expireOpenQuotes(env);
+  },
+
   async fetch(request: Request, env: Env): Promise<Response> {
     const url = new URL(request.url);
     const origin = request.headers.get('Origin');

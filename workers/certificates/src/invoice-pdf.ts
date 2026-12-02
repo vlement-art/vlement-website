@@ -1,6 +1,6 @@
 import { PDFDocument, StandardFonts, rgb, type PDFFont } from 'pdf-lib';
 import { VAA_LOGO_DATA_URI } from './invoice-logo';
-import type { ReceiptArtwork, ReceiptSale } from './receipt';
+import { ITEM_TYPE_LABELS, type ReceiptArtwork, type ReceiptSale } from './receipt';
 import type { Env } from './types';
 
 const W = 595.28;
@@ -63,7 +63,9 @@ export async function renderInvoicePdf(
 
   const money = new Intl.NumberFormat('en-GB', { style: 'currency', currency: sale.currency });
   const delivery = Number(sale.delivery) || 0;
-  const type = { original: 'Original', limited_edition: 'Limited edition', open_edition: 'Open edition' }[sale.item_type];
+  const type = ITEM_TYPE_LABELS[sale.item_type];
+  const typeSummary = [...new Set([sale.item_type, ...(sale.extra_items || []).map(item => item.type)])]
+    .map(value => ITEM_TYPE_LABELS[value]).join(', ');
   const [year, month, day] = sale.sale_date.split('-');
   const title = artwork.title || sale.artwork_slug;
   const edition = sale.item_type === 'limited_edition'
@@ -77,6 +79,7 @@ export async function renderInvoicePdf(
   if (sale.status === 'cancelled') text('CANCELLED', MARGIN, 102, 10.5, bold, MUTED);
   label('Invoice number', right, 66, 'right');
   text(invoiceNumber, right, 80, 14, bold, INK, 'right');
+  if (sale.quote_number) text(`Quote reference: ${sale.quote_number}`, right, 99, 8.5, regular, MUTED, 'right');
   rule(118);
 
   label('Billed to', MARGIN, 142);
@@ -84,7 +87,7 @@ export async function renderInvoicePdf(
   label('Date of sale', MARGIN + 200, 142);
   text(`${day}-${month}-${year}`, MARGIN + 200, 156, 11, regular);
   label('Item type', MARGIN + 340, 142);
-  text(type, MARGIN + 340, 156, 11, regular);
+  text(typeSummary, MARGIN + 340, 156, 11, regular);
 
   const colType = MARGIN + 270;
   const tableTop = 196;
@@ -101,21 +104,31 @@ export async function renderInvoicePdf(
   head('AMOUNT', right - 12, 'right');
 
   const row1Top = tableTop + 30;
-  page.drawRectangle({ x: MARGIN, y: H - row1Top - 46, width: right - MARGIN, height: 46, color: LIGHT });
-  text(title, MARGIN + 12, row1Top + 12, 11, bold);
-  if (edition) text(edition, MARGIN + 12, row1Top + 28, 9, regular, MUTED);
-  text(type, colType, row1Top + 12, 11, regular);
-  text(money.format(sale.price), right - 12, row1Top + 12, 11, regular, INK, 'right');
-  page.drawLine({ start: { x: MARGIN, y: H - row1Top - 46 }, end: { x: right, y: H - row1Top - 46 }, thickness: 0.75, color: LINE });
+  const extras = sale.extra_items || [];
+  const rows = [
+    { title, edition, type, price: sale.price },
+    ...extras.map(item => ({
+      title: item.title, edition: item.detailLines.join(' \u00b7 '), type: ITEM_TYPE_LABELS[item.type], price: item.price,
+    })),
+  ];
+  rows.forEach((row, index) => {
+    const top = row1Top + index * 46;
+    page.drawRectangle({ x: MARGIN, y: H - top - 46, width: right - MARGIN, height: 46, color: LIGHT });
+    text(row.title, MARGIN + 12, top + 12, 11, bold);
+    if (row.edition) text(row.edition, MARGIN + 12, top + 28, 9, regular, MUTED);
+    text(row.type, colType, top + 12, 11, regular);
+    text(money.format(row.price), right - 12, top + 12, 11, regular, INK, 'right');
+    page.drawLine({ start: { x: MARGIN, y: H - top - 46 }, end: { x: right, y: H - top - 46 }, thickness: 0.75, color: LINE });
+  });
 
-  const row2Top = row1Top + 46;
+  const row2Top = row1Top + rows.length * 46;
   text('Delivery', MARGIN + 12, row2Top + 12, 11, regular);
   text(money.format(delivery), right - 12, row2Top + 12, 11, regular, INK, 'right');
   page.drawLine({ start: { x: MARGIN, y: H - row2Top - 40 }, end: { x: right, y: H - row2Top - 40 }, thickness: 0.75, color: LINE });
 
   const totalTop = row2Top + 70;
   label('Total due', right, totalTop, 'right');
-  text(money.format(sale.price + delivery), right, totalTop + 16, 24, bold, ACCENT, 'right');
+  text(money.format(rows.reduce((sum, row) => sum + row.price, 0) + delivery), right, totalTop + 16, 24, bold, ACCENT, 'right');
 
   const sellerTop = totalTop + 90;
   rule(sellerTop);

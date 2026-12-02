@@ -10,6 +10,7 @@ export interface Env {
   SELLER_EMAIL?: string;
   SELLER_ADDRESS?: string;
   RESEND_API_KEY?: string;
+  MOLLIE_API_KEY?: string;
   RECEIPT_FROM_ADDRESS?: string;
   RECEIPT_REPLY_TO?: string;
 }

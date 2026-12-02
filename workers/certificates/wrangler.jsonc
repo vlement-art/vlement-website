@@ -38,7 +38,9 @@
       "vars": {
         "ALLOWED_ORIGIN": "https://vlement.com",
         "ARTWORK_REPOSITORY": "vlement-art/vlement-website"
-      }
+      },
+      // Daily quote-expiry job (UTC). Change the cron expression to move the time.
+      "triggers": { "crons": ["0 3 * * *"] }
     },
     "production": {
       "name": "artwork-certificates-prod",
@@ -82,7 +84,8 @@
         "RECEIPT_FROM_ADDRESS": "Vlement <sales@vlement.com>",
         "RECEIPT_REPLY_TO": "sales@vlement.com"
       },
-      
+      // Daily quote-expiry job (UTC). Change the cron expression to move the time.
+      "triggers": { "crons": ["0 3 * * *"] }
     }
   }
 }

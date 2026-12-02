@@ -1465,6 +1465,7 @@ function showApp() {
     <button class="btn" id="certificates-btn">Certificates</button>
     <button class="btn" id="admin-exhibitions-btn">Exhibitions</button>
     <button class="btn" id="sales-btn">Sales</button>
+    <button class="btn" id="quotes-btn">Quotes</button>
     <button class="btn" id="artwork-codes-btn">Artwork Codes</button>
     <button class="btn" id="backup-everything-btn">Back up everything</button>
     <button class="btn" id="export-xlsx-btn">Export Excel (.xlsx)</button>
@@ -1476,6 +1477,9 @@ function showApp() {
   });
   document.getElementById('sales-btn').addEventListener('click', () => {
     window.VlementSales.open();
+  });
+  document.getElementById('quotes-btn').addEventListener('click', () => {
+    window.VlementQuotes.open();
   });
   document.getElementById('artwork-codes-btn').addEventListener('click', () => {
     window.VlementAdminArtworkCodes.open();
@@ -1512,6 +1516,7 @@ if (token) {
 <script src="certificates-config.js"></script>
 <script src="certificates.js"></script>
 <script src="sales.js"></script>
+<script src="quotes.js"></script>
 <script src="artwork-codes.js"></script>
 <script src="print-label.js"></script>
 <script>

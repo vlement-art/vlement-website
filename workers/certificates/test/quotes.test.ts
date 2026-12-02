@@ -166,7 +166,8 @@ describe('payment links', () => {
     const stub = stubExternalApis(mollie);
     const created = await createQuote('test-print', {}, testEnv({ MOLLIE_API_KEY: 'test_secret_key' }));
     expect(created.paymentLink.ok).toBe(true);
-    const request = stub.mock.calls.find(([input]) => String(input).includes('api.mollie.com'))![1] as RequestInit;
+    const calls = stub.mock.calls as unknown as Array<[RequestInfo | URL, RequestInit]>;
+    const request = calls.find(([input]) => String(input).includes('api.mollie.com'))![1];
     const sent = JSON.parse(String(request.body));
     expect(sent.amount).toEqual({ currency: 'GBP', value: '126.75' });
     expect(sent.description).toBe(created.quote.quote_number);

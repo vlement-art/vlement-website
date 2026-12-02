@@ -279,6 +279,35 @@ describe('mark as paid', () => {
     expect(detail.quote.invoice_number).toBeNull();
   });
 
+  it('two simultaneous mark-as-paid requests create one sale and one invoice; stale claims resume', async () => {
+    stubExternalApis();
+    const created = await createQuote('test-print');
+    const number = created.quote.quote_number;
+    const results = await Promise.all([1, 2].map(() => call('/api/admin/quotes/paid', 'POST', { quoteNumber: number })));
+    expect(results.map(r => r.status).sort()).toContain(201);
+    expect(results.every(r => [200, 201, 409].includes(r.status))).toBe(true);
+    const sales = await env.DB.prepare('SELECT invoice_number FROM sales WHERE notes = ?').bind(`Quote ${number}`).all<{ invoice_number: string }>();
+    expect(sales.results).toHaveLength(1);
+
+    // Another quote gets a different invoice number, and the two counters are independent.
+    const other = await createQuote('test-print');
+    const otherPaid = await (await call('/api/admin/quotes/paid', 'POST', { quoteNumber: other.quote.quote_number })).json() as { quote: { invoice_number: string } };
+    expect(otherPaid.quote.invoice_number).not.toBe(sales.results[0].invoice_number);
+    const counters = await env.DB.prepare(
+      'SELECT (SELECT last_value FROM invoice_counter) AS inv, (SELECT last_value FROM quote_counter) AS q',
+    ).first<{ inv: number; q: number }>();
+    expect(`VL-${String(counters!.inv).padStart(6, '0')}`).toBe(otherPaid.quote.invoice_number);
+    expect(`Q-${String(counters!.q).padStart(6, '0')}`).not.toBe(otherPaid.quote.invoice_number);
+
+    // A fresh claim blocks a second caller; a stale one (crashed attempt) can be taken over.
+    const third = await createQuote('test-print');
+    const n3 = third.quote.quote_number;
+    await env.DB.prepare('UPDATE quotes SET paid_at = ? WHERE quote_number = ?').bind(new Date().toISOString(), n3).run();
+    expect((await call('/api/admin/quotes/paid', 'POST', { quoteNumber: n3 })).status).toBe(409);
+    await env.DB.prepare('UPDATE quotes SET paid_at = ? WHERE quote_number = ?').bind(new Date(Date.now() - 10 * 60 * 1000).toISOString(), n3).run();
+    expect((await call('/api/admin/quotes/paid', 'POST', { quoteNumber: n3 })).status).toBe(201);
+  });
+
   it('refuses expired and cancelled quotes until they are reopened', async () => {
     stubExternalApis();
     const created = await createQuote('test-print');

@@ -9,6 +9,7 @@ const DAY_MS = 24 * 60 * 60 * 1000;
 const deliveryMethods = ['uk_print', 'original', 'international', 'other'] as const;
 const quoteNumberPattern = /^Q-\d{6}$/;
 const MAX_QUOTE_ITEMS = 10;
+const CLAIM_TIMEOUT_MS = 2 * 60 * 1000;
 const MAX_QUANTITY = 20;
 
 export class QuoteError extends Error {
@@ -409,15 +410,15 @@ export async function markQuotePaid(
   if (quote.status !== 'open') {
     throw new QuoteError(409, `This quote is ${quote.status}. Reopen it before marking it as paid.`);
   }
+  // Only one caller can hold the claim. A claim older than CLAIM_TIMEOUT_MS is treated as a crashed
+  // attempt and may be taken over (completePayment resumes from the sales already recorded);
+  // a fresh claim means another request is still working, so this one stops.
+  const now = Date.now();
   const claim = await env.DB.prepare(
-    `UPDATE quotes SET paid_at = ? WHERE id = ? AND status = 'open' AND paid_at IS NULL`,
-  ).bind(new Date().toISOString(), quote.id).run();
+    `UPDATE quotes SET paid_at = ? WHERE id = ? AND status = 'open' AND (paid_at IS NULL OR paid_at < ?)`,
+  ).bind(new Date(now).toISOString(), quote.id, new Date(now - CLAIM_TIMEOUT_MS).toISOString()).run();
   if (!Number(claim.meta?.changes || 0)) {
-    // A previous attempt may have created some sales and stopped before finishing: complete it.
-    const existing = await env.DB.prepare('SELECT id FROM sales WHERE notes = ? LIMIT 1')
-      .bind(saleNote).first<{ id: string }>();
-    if (!existing) throw new QuoteError(409, 'This quote is already being marked as paid. Reload and check its status.');
-    return completePayment(request, env, deps, quote, loaded.items, false);
+    throw new QuoteError(409, 'This quote is already being marked as paid. Reload and check its status.');
   }
   return completePayment(request, env, deps, quote, loaded.items, true);
 }
@@ -525,10 +526,7 @@ async function completePayment(
         env.DB.prepare('DELETE FROM sales WHERE id = ?').bind(id),
       ]);
     }
-    // Only release the claim when no earlier attempt had already recorded sales.
-    if (![...recorded.values()].some(list => list.length)) {
-      await env.DB.prepare('UPDATE quotes SET paid_at = NULL WHERE id = ? AND status = \'open\'').bind(quote.id).run();
-    }
+    await env.DB.prepare('UPDATE quotes SET paid_at = NULL WHERE id = ? AND status = \'open\'').bind(quote.id).run();
     throw error;
   }
   let cursor = 0;

@@ -48,6 +48,9 @@ CREATE INDEX quote_items_by_quote ON quote_items (quote_id);
 DROP INDEX idx_sales_invoice_number;
 CREATE INDEX idx_sales_invoice_number ON sales(invoice_number) WHERE invoice_number IS NOT NULL;
 
+-- Two different quotes can never hold the same invoice number.
+CREATE UNIQUE INDEX quotes_invoice_number ON quotes(invoice_number) WHERE invoice_number IS NOT NULL;
+
 -- A single counter row; the first quote is Q-000389. Numbers are never reused.
 CREATE TABLE quote_counter (
   id INTEGER PRIMARY KEY CHECK (id = 1),

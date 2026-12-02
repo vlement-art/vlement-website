@@ -4,6 +4,7 @@ import { D1BackupWorkflow } from './backup-workflow';
 import { handleArtworkCodeRequest } from './artwork-codes';
 import { renderReceipt } from './receipt';
 import { ensureInvoiceNumber } from './invoice-number';
+import { expireOpenQuotes, handleQuoteRequest } from './quotes';
 import { invoiceFileName, renderInvoicePdf } from './invoice-pdf';
 import type { ReceiptSale } from './receipt';
 export { D1BackupWorkflow };
@@ -32,6 +33,8 @@ interface ArtworkForSale {
   editionType: string;
   editionSize: number | null;
   price: string;
+  medium?: string;
+  dimensions?: string;
   soldEditionNumbers?: number[];
 }
 
@@ -265,7 +268,9 @@ async function receiptArtwork(request: Request, env: Env, slug: string) {
 async function receiptSale(env: Env, saleNumber: string): Promise<ReceiptSale | null> {
   return env.DB.prepare(
     `SELECT sale_number, artwork_slug, item_type, edition_number, buyer_name, buyer_email,
-            sale_date, price, delivery, currency, notes, status, invoice_number FROM sales WHERE sale_number = ?`,
+            sale_date, price, delivery, currency, notes, status, invoice_number,
+            (SELECT quote_number FROM quotes WHERE quotes.sale_id = sales.id) AS quote_number
+       FROM sales WHERE sale_number = ?`,
   ).bind(saleNumber).first<ReceiptSale>();
 }
 
@@ -432,6 +437,8 @@ async function getArtworkForSale(
     editionType: data.editionType || (data.category === 'Print' ? 'open' : 'original'),
     editionSize: Number.isInteger(editionSize) && editionSize > 0 ? editionSize : null,
     price: data.price || '',
+    medium: data.medium || '',
+    dimensions: data.dimensions || '',
   };
 }
 
@@ -499,6 +506,16 @@ async function enforceSalesRateLimit(env: Env): Promise<void> {
 async function recordSale(request: Request, env: Env): Promise<Response> {
   const body = parseJson(await request.text());
   const sale = validateSaleRequest(body);
+  const { inserted, artworkAvailable } = await createSale(request, env, sale);
+  return jsonResponse({ sale: inserted, artworkAvailable }, 201);
+}
+
+// Single code path for creating a sale; used by "Record a sale" and by quotes (mark as paid).
+async function createSale(
+  request: Request,
+  env: Env,
+  sale: ReturnType<typeof validateSaleRequest>,
+): Promise<{ inserted: Record<string, unknown>; artworkAvailable: boolean }> {
   const artwork = await getArtworkForSale(request, env, sale.artworkSlug);
   if (!artwork.available) throw new Error('This artwork is not currently available for sale.');
   const expectedType = artwork.editionType === 'limited'
@@ -603,7 +620,7 @@ async function recordSale(request: Request, env: Env): Promise<Response> {
   } else {
     artworkAvailable = Boolean(artwork.available);
   }
-  return jsonResponse({ sale: inserted, artworkAvailable }, 201);
+  return { inserted, artworkAvailable };
 }
 
 async function cancelSale(request: Request, env: Env): Promise<Response> {
@@ -1090,8 +1107,17 @@ async function adminRoute(request: Request, env: Env, path: string): Promise<Res
     return handleArtworkCodeRequest(request, env);
   }
 
-  if (path === '/api/admin/sales' || path.startsWith('/api/admin/sales/')) {
+  if (path === '/api/admin/sales' || path.startsWith('/api/admin/sales/')
+    || path === '/api/admin/quotes' || path.startsWith('/api/admin/quotes/')) {
     await enforceSalesRateLimit(env);
+  }
+
+  if (path === '/api/admin/quotes' || path.startsWith('/api/admin/quotes/')) {
+    return handleQuoteRequest(request, env, path, {
+      getArtwork: getArtworkForSale,
+      createSale,
+      parseJson,
+    });
   }
 
   if ((request.method === 'GET' && ['/api/admin/sales/receipt', '/api/admin/sales/invoice-pdf'].includes(path))
@@ -1775,6 +1801,11 @@ async function pdfRoute(request: Request, env: Env): Promise<Response> {
 }
 
 export default {
+  // Daily cron (see wrangler.jsonc): expire open quotes past their date.
+  async scheduled(_controller: ScheduledController, env: Env): Promise<void> {
+    await expireOpenQuotes(env);
+  },
+
   async fetch(request: Request, env: Env): Promise<Response> {
     const url = new URL(request.url);
     const origin = request.headers.get('Origin');

@@ -5,6 +5,7 @@ import ArtworkGrid from '../../components/ArtworkGrid.astro';
 import { getCollection } from 'astro:content';
 import { site } from '../../data/site';
 import { artworkEnquiryLink } from '../../lib/artwork-enquiry.mjs';
+import { editionLabel } from '../../lib/edition-label.mjs';
 import { formatDimensions } from '../../lib/dimensions.mjs';
 import { artworkTitle, artworkDescription } from '../../lib/artwork-seo.mjs';
 
@@ -35,8 +36,7 @@ const pageURL = new URL(`/work/${artwork.slug}`, site.url).toString();
 const imageURL = new URL(data.image, site.url).toString();
 const enquiryLink = artworkEnquiryLink(data, pageURL);
 
-const editionLabels = { original: 'Original', limited: 'Limited edition', open: 'Open edition' };
-const typeLabel = data.editionType ? editionLabels[data.editionType] : data.category;
+const typeLabel = editionLabel(data.editionType) || data.category;
 const priceAmount = data.price === undefined ? NaN : Number(String(data.price).replace(/[^0-9.]/g, ''));
 const storyParagraphs = (data.story ?? '').split(/\n\s*\n/).map((p) => p.trim()).filter(Boolean);
 

@@ -3,6 +3,7 @@ import { site } from '../data/site';
 import { artworkEnquiryLink } from '../lib/artwork-enquiry.mjs';
 import { formatDimensions } from '../lib/dimensions.mjs';
 import { artworkFilterType } from '../lib/artwork-filters.mjs';
+import { editionLabel } from '../lib/edition-label.mjs';
 
 interface Props {
   slug: string;
@@ -44,6 +45,7 @@ const {
   price,
   eager = false,
 } = Astro.props;
+const edition_label = editionLabel(editionType, editionSize, true);
 const kind = artworkFilterType({ category, editionType, edition });
 const orientation = width >= height ? 'landscape' : 'portrait';
 const enquiryLink = artworkEnquiryLink(
@@ -84,6 +86,7 @@ const enquiryLink = artworkEnquiryLink(
           {medium}
         </p>
       )}
+      {edition_label && <p class="mt-1 text-sm text-muted">{edition_label}</p>}
       {dimensions && <p class="mt-1 text-sm text-muted">{formatDimensions(dimensions)}</p>}
       <div class="mt-2 flex flex-wrap items-center gap-2 text-[0.65rem] uppercase tracking-[0.14em]">
         <span class={`inline-flex rounded-full border px-2 py-1 ${available ? 'border-accent bg-accent/10 text-accent-dark' : 'border-line bg-surface text-muted'}`}>

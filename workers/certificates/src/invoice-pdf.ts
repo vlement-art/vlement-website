@@ -77,6 +77,7 @@ export async function renderInvoicePdf(
   if (sale.status === 'cancelled') text('CANCELLED', MARGIN, 102, 10.5, bold, MUTED);
   label('Invoice number', right, 66, 'right');
   text(invoiceNumber, right, 80, 14, bold, INK, 'right');
+  if (sale.quote_number) text(`Quote reference: ${sale.quote_number}`, right, 99, 8.5, regular, MUTED, 'right');
   rule(118);
 
   label('Billed to', MARGIN, 142);

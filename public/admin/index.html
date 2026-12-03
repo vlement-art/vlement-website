@@ -130,7 +130,7 @@
   .field { display: flex; flex-direction: column; gap: 6px; }
   .field label { font-size: 13px; font-weight: 600; color: var(--ink); }
   .field .hint { font-size: 12px; color: var(--muted); font-weight: 400; }
-  .field input[type=text], .field input[type=number], .field select, .field textarea {
+  .field input[type=text], .field input[type=email], .field input[type=number], .field select, .field textarea {
     border: 1px solid var(--line);
     border-radius: 8px;
     padding: 9px 10px;
@@ -138,6 +138,10 @@
     font-family: inherit;
     background: #fff;
     color: var(--ink);
+  }
+  .field input[type=text]:focus-visible, .field input[type=email]:focus-visible, .field input[type=number]:focus-visible, .field select:focus-visible, .field textarea:focus-visible {
+    outline: 2px solid var(--ink);
+    outline-offset: 1px;
   }
   .field textarea { resize: vertical; min-height: 80px; }
   .row2 { display: grid; grid-template-columns: 1fr 1fr; gap: 12px; }

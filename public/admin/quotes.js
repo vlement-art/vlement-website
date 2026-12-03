@@ -83,7 +83,7 @@
   function createField(labelText, control, hintText = '') {
     const field = element('div', undefined, 'field');
     const label = element('label', labelText);
-    label.htmlFor = control.id;
+    if (control.id) label.htmlFor = control.id;
     field.append(label, control);
     if (hintText) field.append(element('span', hintText, 'hint'));
     return field;
@@ -307,8 +307,11 @@
     }).filter(entry => entry.artworkSlug);
     const addRow = element('button', 'Add another artwork', 'btn');
     addRow.type = 'button';
+    const name = input('quote-customer-name');
+    name.name = 'customerName';
     name.required = true;
     name.maxLength = 200;
+    name.autocomplete = 'name';
     const email = input('quote-email', 'email');
     email.required = true;
     email.maxLength = 254;
@@ -345,6 +348,8 @@
       row.style.cssText = 'display:flex;gap:8px;align-items:center;margin-bottom:6px;flex-wrap:wrap';
       const select = makePicker();
       const quantity = input(undefined, 'number', '1');
+      select.setAttribute('aria-label', 'Artwork');
+      quantity.setAttribute('aria-label', 'Quantity');
       quantity.min = '1';
       quantity.max = '20';
       quantity.step = '1';

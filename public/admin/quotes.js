@@ -307,8 +307,11 @@
     }).filter(entry => entry.artworkSlug);
     const addRow = element('button', 'Add another artwork', 'btn');
     addRow.type = 'button';
+    const name = input('quote-customer-name');
+    name.name = 'customerName';
     name.required = true;
     name.maxLength = 200;
+    name.autocomplete = 'name';
     const email = input('quote-email', 'email');
     email.required = true;
     email.maxLength = 254;

@@ -372,6 +372,7 @@ describe('quote document', () => {
     expect(html).toContain('QUOTE');
     expect(html).toContain(created.quote.quote_number);
     expect(html).toContain('Valid until');
+    expect(html).toContain('Test customer');
     expect(html).toContain('Delivery');
     expect(html).toContain('<svg');
     expect(html).toContain('[TODO: return postage policy - decision pending]');

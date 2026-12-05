@@ -52,7 +52,6 @@ const formEndpoint = import.meta.env.PUBLIC_CONTACT_FORM_ENDPOINT;
           action={formEndpoint}
           method="POST"
           class="mt-10 space-y-4"
-          novalidate
         >
           <input type="hidden" name="_next" value={`${site.url}/contact?submitted=1`} />
           <input id="subject" name="subject" type="hidden" />
@@ -78,6 +77,11 @@ const formEndpoint = import.meta.env.PUBLIC_CONTACT_FORM_ENDPOINT;
           <div class="hidden" aria-hidden="true">
             <label for="company">Company</label>
             <input id="company" name="company" type="text" tabindex="-1" autocomplete="off" />
+          </div>
+          <p class="text-sm text-muted">Your details are kept safe and used only to reply to your enquiry.</p>
+          <div class="flex items-start gap-2">
+            <input id="privacy" name="privacy" type="checkbox" required class="mt-1 h-4 w-4" />
+            <label for="privacy" class="text-sm text-ink">I have read and agree to the <a href="/privacy" class="underline">Privacy Policy</a></label>
           </div>
           <button
             type="submit"

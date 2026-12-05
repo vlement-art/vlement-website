@@ -16,6 +16,9 @@ export interface ReceiptSale {
   status: 'active' | 'cancelled';
   invoice_number?: string | null;
   quote_number?: string | null;
+  // From the quote this invoice came from (null/absent for sales recorded directly).
+  return_cost?: number | null;
+  no_cancel?: number | boolean | null;
   // Further artworks on the same combined invoice/quote (the sale itself is the first item).
   extra_items?: ReceiptExtraItem[];
 }
@@ -49,12 +52,34 @@ export interface QuoteDocument {
   expired?: boolean;
 }
 
-export const QUOTE_RETURN_POSTAGE_PLACEHOLDER = '[TODO: return postage policy - decision pending]';
-const QUOTE_TERMS = [
-  'Quote valid for 7 days. Prices in GBP.',
-  'If you buy at a distance, you have the right to cancel within 14 days of receiving the work (UK Consumer Contracts Regulations 2013). Contact me first, and return the work in its original condition and packaging.',
-  QUOTE_RETURN_POSTAGE_PLACEHOLDER,
+export const QUOTE_TERMS = ['Quote valid for 7 days. Prices in GBP.'];
+
+export const CANCEL_HEADING = 'Changed your mind?';
+export const CANCEL_BODY = 'You can cancel within 14 days of receiving your goods and send them back within a further 14 days. You pay the return postage. We refund the price and the standard delivery charge within 14 days of receiving the goods back (or proof of posting).';
+export const WITHDRAWAL_TITLE = 'Withdrawal form (complete and send this only if you want to cancel)';
+export const WITHDRAWAL_FIELDS = [
+  'I give notice that I cancel my contract of sale of:',
+  'Ordered on / received on:',
+  'Name:',
+  'Address:',
+  'Signature (if on paper):',
 ];
+export const PRIVACY_NOTE = 'We use your details only to prepare and manage this quote and any resulting order. They are kept securely and never sold. See our Privacy Policy for your rights, including how to complain to the ICO.';
+
+// Cancellation wording shared by the HTML, text and PDF renderers. Null when the quote was made to the customer's specification.
+export function cancellationContent(sale: ReceiptSale, env: Env) {
+  if (sale.no_cancel) return null;
+  const returnCost = Number(sale.return_cost) > 0
+    ? `Estimated maximum return cost: ${new Intl.NumberFormat('en-GB', { style: 'currency', currency: sale.currency }).format(Number(sale.return_cost))}`
+    : null;
+  const address = env.SELLER_ADDRESS?.trim() || '';
+  const to = 'To: ' + [env.SELLER_NAME, address, env.SELLER_EMAIL].filter(Boolean).join(', ');
+  return { returnCost, to };
+}
+
+export function privacyUrl(env: Env): string {
+  return `${(env.SELLER_WEBSITE || 'https://vlement.com').replace(/\/+$/, '')}/privacy`;
+}
 
 function escapeHtml(value: string): string {
   return value.replace(/[&<>"']/g, char => ({
@@ -119,6 +144,15 @@ ${quote.expired ? '<p style="margin:0 0 12px;font-size:13px;font-weight:bold">Th
     : '<p style="margin:0;font-size:13px">A payment link will be sent separately.</p>'}
 <div style="margin:28px 0 0;font-size:11px;line-height:1.6;color:#52606d">${QUOTE_TERMS.map(line => `<p style="margin:0 0 6px">${escapeHtml(line)}</p>`).join('')}</div>`
     : '<p style="margin:48px 0 0;font-size:15px;font-style:italic">Thank you for your purchase.</p>';
+  const cancel = cancellationContent(sale, env);
+  const small = 'font-size:11px;line-height:1.6;color:#52606d';
+  const legalHtml = `${cancel ? `<div style="margin:28px 0 0;${small}"><p style="${label}">${CANCEL_HEADING}</p><p style="margin:0 0 6px">${escapeHtml(CANCEL_BODY)}</p>${cancel.returnCost ? `<p style="margin:0 0 6px;font-weight:bold">${escapeHtml(cancel.returnCost)}</p>` : ''}</div>
+<div style="margin:16px 0 0;padding:12px 14px;border:1px solid #e4e7eb;${small};page-break-inside:avoid"><p style="margin:0 0 6px;font-weight:bold">${escapeHtml(WITHDRAWAL_TITLE)}</p><p style="margin:0 0 6px">${escapeHtml(cancel.to)}</p>${WITHDRAWAL_FIELDS.map(line => `<p style="margin:0 0 6px">${escapeHtml(line)} ______________________</p>`).join('')}</div>` : ''}${quote ? `<p style="margin:16px 0 0;${small}">${escapeHtml(PRIVACY_NOTE).replace('Privacy Policy', `<a href="${escapeHtml(privacyUrl(env))}" style="color:#2f4858">Privacy Policy</a>`)}</p>` : ''}`;
+  const legalText = [
+    ...(cancel ? ['', CANCEL_HEADING, CANCEL_BODY, ...(cancel.returnCost ? [cancel.returnCost] : []),
+      '', WITHDRAWAL_TITLE, cancel.to, ...WITHDRAWAL_FIELDS.map(line => `${line} ______________________`)] : []),
+    ...(quote ? ['', `${PRIVACY_NOTE} ${privacyUrl(env)}`] : []),
+  ];
   const html = `<!doctype html><html lang="en"><head><meta charset="utf-8"><title>${heading}_${escapeHtml(invoiceNumber)}</title><style>@page { size: A4; margin: 0 } html, body { margin: 0; padding: 0 } body { -webkit-print-color-adjust: exact; print-color-adjust: exact }</style></head>
 <body style="margin:0;background:#fff;color:#1f2933;font-family:Helvetica,Arial,sans-serif">
 <div style="max-width:210mm;min-height:297mm;margin:0 auto;box-sizing:border-box;background:#fff">
@@ -142,7 +176,7 @@ ${notes ? `<p style="margin:16px 0 0;font-size:12px;color:#7b8794;white-space:pr
 <div style="border-top:1px solid #e4e7eb;margin:48px 0 28px"></div>
 <p style="${label}">Seller</p>
 <p style="margin:0;font-size:14px;line-height:1.7;white-space:pre-wrap">${seller.map(escapeHtml).join('<br>')}</p>
-<div style="margin-top:${quote ? 32 : 0}px">${closing}</div>
+<div style="margin-top:${quote ? 32 : 0}px">${closing}${legalHtml}</div>
 <div style="border-top:1px solid #e4e7eb;margin:48px 0 20px"></div>
 <table role="presentation" style="border-collapse:collapse"><tr>${logo}<td style="font-size:11px;color:#7b8794;vertical-align:middle">Member of the Visual Artists Association</td></tr></table>
 </div></div></body></html>`;
@@ -163,6 +197,7 @@ ${notes ? `<p style="margin:16px 0 0;font-size:12px;color:#7b8794;white-space:pr
     ...(quote
       ? ['', ...(quote.paymentLinkUrl ? [`Pay online: ${quote.paymentLinkUrl}`] : ['A payment link will be sent separately.']), '', ...QUOTE_TERMS]
       : ['', 'Thank you for your purchase.']),
+    ...legalText,
     '', 'Member of the Visual Artists Association',
   ].join('\n');
   return { html, text };

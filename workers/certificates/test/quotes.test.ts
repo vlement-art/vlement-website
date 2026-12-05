@@ -375,9 +375,91 @@ describe('quote document', () => {
     expect(html).toContain('Test customer');
     expect(html).toContain('Delivery');
     expect(html).toContain('<svg');
-    expect(html).toContain('[TODO: return postage policy - decision pending]');
+    expect(html).not.toContain('TODO');
+    expect(html).toContain('Changed your mind?');
+    expect(html).toContain('Withdrawal form');
+    expect(html).toContain('To: Jose Rodrigues, sales@vlement.com');
+    expect(html).not.toContain('Estimated maximum return cost');
+    expect(html).toContain('href="https://vlement.com/privacy"');
     expect(html).toContain('Quote valid for 7 days. Prices in GBP.');
     expect(html).toContain('@page { size: A4; margin: 0 }');
     expect(html).toMatch(/Valid until<\/p><p[^>]*>\d{2}-\d{2}-\d{4}</);
+  });
+
+  it('shows the return cost only when set, and hides the cancellation blocks for made-to-order quotes (also on the invoice)', async () => {
+    stubExternalApis();
+    const withCost = await createQuote('test-print', { maxReturnCost: 85.5 });
+    const html = await (await call(`/api/admin/quotes/document?quoteNumber=${withCost.quote.quote_number}`, 'GET')).text();
+    expect(html).toContain('Estimated maximum return cost: £85.50');
+
+    const bespoke = await createQuote('test-limited', { madeToOrder: true, maxReturnCost: 50 });
+    const bespokeHtml = await (await call(`/api/admin/quotes/document?quoteNumber=${bespoke.quote.quote_number}`, 'GET')).text();
+    expect(bespokeHtml).not.toContain('Changed your mind?');
+    expect(bespokeHtml).not.toContain('Withdrawal form');
+    expect(bespokeHtml).toContain('Privacy Policy');
+
+    const paid = await (await call('/api/admin/quotes/paid', 'POST', { quoteNumber: bespoke.quote.quote_number })).json() as { sale: { sale_number: string } };
+    const invoice = await (await call(`/api/admin/sales/receipt?saleNumber=${encodeURIComponent(paid.sale.sale_number)}`, 'GET')).text();
+    expect(invoice).not.toContain('Changed your mind?');
+
+    const paidCost = await (await call('/api/admin/quotes/paid', 'POST', { quoteNumber: withCost.quote.quote_number })).json() as { sale: { sale_number: string } };
+    const costInvoice = await (await call(`/api/admin/sales/receipt?saleNumber=${encodeURIComponent(paidCost.sale.sale_number)}`, 'GET')).text();
+    expect(costInvoice).toContain('Changed your mind?');
+    expect(costInvoice).toContain('Withdrawal form');
+    expect(costInvoice).toContain('Estimated maximum return cost: £85.50');
+  });
+});
+
+describe('quote email', () => {
+  const emailEnv = () => testEnv({ RESEND_API_KEY: 'test-key', RECEIPT_FROM_ADDRESS: 'Jose Rodrigues <sales@vlement.com>', RECEIPT_REPLY_TO: 'inbox@example.com' });
+  const stubWithResend = (resend: () => Response) => {
+    const base = stubExternalApis();
+    const stub = vi.fn(async (input: RequestInfo | URL, _init?: RequestInit) => {
+      if (new URL(String(input)).hostname === 'api.resend.com') return resend();
+      return base(input);
+    });
+    vi.stubGlobal('fetch', stub);
+    return stub;
+  };
+  const emailedAt = async (number: string) =>
+    (await env.DB.prepare('SELECT emailed_at FROM quotes WHERE quote_number = ?').bind(number).first<{ emailed_at: string | null }>())?.emailed_at;
+
+  it('sends through Resend and marks the quote emailed only after success', async () => {
+    const stub = stubWithResend(() => Response.json({ id: 'email-1' }));
+    const created = await createQuote('test-print', {}, emailEnv());
+    const number = created.quote.quote_number;
+    expect(await emailedAt(number)).toBeNull();
+    const response = await call('/api/admin/quotes/email', 'POST', { quoteNumber: number }, emailEnv());
+    expect(response.status).toBe(200);
+    expect(await emailedAt(number)).not.toBeNull();
+    const sent = stub.mock.calls.find(([url]) => new URL(String(url)).hostname === 'api.resend.com')!;
+    const payload = JSON.parse(String((sent[1] as RequestInit).body));
+    expect(payload).toMatchObject({ to: ['customer@example.com'], reply_to: 'inbox@example.com', subject: `Quote ${number}` });
+    expect(payload.html).toContain('Changed your mind?');
+    expect(payload.text).toContain('Withdrawal form');
+    expect(payload.text).toContain('Privacy Policy');
+  });
+
+  it('does not mark the quote emailed when Resend fails, and explains the daily limit', async () => {
+    stubWithResend(() => Response.json({ name: 'internal' }, { status: 500 }));
+    const created = await createQuote('test-print', {}, emailEnv());
+    const number = created.quote.quote_number;
+    const failed = await call('/api/admin/quotes/email', 'POST', { quoteNumber: number }, emailEnv());
+    expect(failed.status).toBe(502);
+    expect(await emailedAt(number)).toBeNull();
+
+    stubWithResend(() => Response.json({ name: 'daily_quota_exceeded' }, { status: 429 }));
+    const limited = await call('/api/admin/quotes/email', 'POST', { quoteNumber: number }, emailEnv());
+    expect(limited.status).toBe(429);
+    expect(((await limited.json()) as { error: string }).error).toContain('daily email limit');
+    expect(await emailedAt(number)).toBeNull();
+  });
+
+  it('is not sent when email is not configured', async () => {
+    stubExternalApis();
+    const bare = testEnv({ RESEND_API_KEY: '' });
+    const created = await createQuote('test-print');
+    const response = await call('/api/admin/quotes/email', 'POST', { quoteNumber: created.quote.quote_number }, bare);
+    expect(response.status).toBe(503);
   });
 });

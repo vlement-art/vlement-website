@@ -78,6 +78,9 @@ interface QuoteRow {
   mollie_payment_link_id: string | null;
   invoice_number: string | null;
   sale_id: string | null;
+  max_return_cost: number | null;
+  made_to_order: number;
+  emailed_at: string | null;
 }
 
 interface QuoteItemRow {
@@ -96,7 +99,7 @@ interface QuoteItemRow {
 const quoteColumns = `id, quote_number, status, created_at, expires_at, paid_at, cancelled_at,
   customer_name, customer_email, address_line1, address_line2, address_city, address_postcode,
   address_country, notes, delivery_method, delivery_cost, subtotal, total, currency,
-  payment_link_url, mollie_payment_link_id, invoice_number, sale_id`;
+  payment_link_url, mollie_payment_link_id, invoice_number, sale_id, max_return_cost, made_to_order, emailed_at`;
 
 const round2 = (value: number) => Math.round(value * 100) / 100;
 
@@ -252,7 +255,16 @@ function validateCreate(input: unknown) {
   if (new Set(requested.map(entry => entry.slug)).size !== requested.length) {
     throw new QuoteError(400, 'Each artwork can only appear once on a quote.');
   }
+  const returnInput = body.maxReturnCost === undefined || body.maxReturnCost === null || body.maxReturnCost === '' ? null : body.maxReturnCost;
+  if (returnInput !== null && (typeof returnInput !== 'number' || !Number.isFinite(returnInput) || returnInput <= 0 || returnInput > 100000)) {
+    throw new QuoteError(400, 'Enter a valid estimated maximum return cost.');
+  }
+  if (body.madeToOrder !== undefined && typeof body.madeToOrder !== 'boolean') {
+    throw new QuoteError(400, 'Enter valid quote details.');
+  }
   return {
+    maxReturnCost: returnInput === null ? null : round2(returnInput),
+    madeToOrder: body.madeToOrder === true,
     customerName,
     customerEmail,
     address: {
@@ -297,13 +309,14 @@ async function createQuote(request: Request, env: Env, deps: QuoteDeps): Promise
       `INSERT INTO quotes
          (id, quote_number, status, created_at, expires_at, customer_name, customer_email,
           address_line1, address_line2, address_city, address_postcode, address_country, notes,
-          delivery_method, delivery_cost, subtotal, total, currency, created_by)
+          delivery_method, delivery_cost, subtotal, total, currency, created_by, max_return_cost, made_to_order)
        VALUES (?, 'Q-' || printf('%06d', (SELECT last_value FROM quote_counter WHERE id = 1)), 'open', ?, ?, ?, ?,
-               ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'GBP', ?)`,
+               ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'GBP', ?, ?, ?)`,
     ).bind(
       id, now.toISOString(), expires.toISOString(), input.customerName, input.customerEmail,
       input.address.line1, input.address.line2, input.address.city, input.address.postcode, input.address.country,
       input.notes, input.deliveryMethod, input.deliveryCost, subtotal, total, env.ALLOWED_GITHUB_USER_ID || '',
+      input.maxReturnCost, input.madeToOrder ? 1 : 0,
     ),
     ...lines.map(line => env.DB.prepare(
       `INSERT INTO quote_items
@@ -553,10 +566,7 @@ async function completePayment(
   }, { status: fresh || createdIds.length > 0 ? 201 : 200 });
 }
 
-async function quoteDocument(env: Env, quoteNumber: string): Promise<Response> {
-  const missing = (['SELLER_NAME', 'SELLER_WEBSITE', 'SELLER_EMAIL'] as const).filter(name => !env[name]?.trim());
-  if (missing.length) throw new QuoteError(409, `Quote seller settings missing: ${missing.join(', ')}.`);
-  const { quote, items: quoteItems } = await loadQuote(env, quoteNumber);
+function renderQuote(env: Env, quote: QuoteRow, quoteItems: QuoteItemRow[]) {
   // Each unit is its own row, exactly as the paid invoice lists one sale per unit.
   const items = quoteItems.flatMap(entry => Array.from({ length: entry.quantity }, () => entry));
   const item = items[0];
@@ -574,6 +584,8 @@ async function quoteDocument(env: Env, quoteNumber: string): Promise<Response> {
     notes: '',
     status: quote.status === 'cancelled' ? 'cancelled' : 'active',
     invoice_number: quote.quote_number,
+    return_cost: quote.max_return_cost,
+    no_cancel: quote.made_to_order,
     extra_items: items.slice(1).map(extra => ({
       title: extra.title,
       type: (extra.edition_type === 'limited' ? 'limited_edition' : extra.edition_type === 'open' ? 'open_edition' : 'original') as ReceiptExtraItem['type'],
@@ -581,7 +593,7 @@ async function quoteDocument(env: Env, quoteNumber: string): Promise<Response> {
       detailLines: [extra.artwork_code, extra.edition_label, extra.size_medium].filter((line): line is string => Boolean(line)),
     })),
   };
-  const document = renderReceipt(sale, {
+  return renderReceipt(sale, {
     title: item.title,
     editionSize: null,
     code: item.artwork_code,
@@ -593,9 +605,68 @@ async function quoteDocument(env: Env, quoteNumber: string): Promise<Response> {
     qrSvg: quote.payment_link_url ? qrSvg(quote.payment_link_url) : null,
     expired: quote.status === 'expired',
   });
+}
+
+function requireSellerSettings(env: Env) {
+  const missing = (['SELLER_NAME', 'SELLER_WEBSITE', 'SELLER_EMAIL'] as const).filter(name => !env[name]?.trim());
+  if (missing.length) throw new QuoteError(409, `Quote seller settings missing: ${missing.join(', ')}.`);
+}
+
+async function quoteDocument(env: Env, quoteNumber: string): Promise<Response> {
+  requireSellerSettings(env);
+  const { quote, items } = await loadQuote(env, quoteNumber);
+  const document = renderQuote(env, quote, items);
   return new Response(document.html, {
     headers: { 'Content-Type': 'text/html; charset=utf-8', 'Cache-Control': 'no-store', 'X-Content-Type-Options': 'nosniff' },
   });
+}
+
+// Sends the quote with the same Resend call, key and sender as the invoice email (index.ts handleReceipt).
+// The quote is only marked as emailed after Resend confirms.
+async function emailQuote(env: Env, quoteNumber: string): Promise<Response> {
+  requireSellerSettings(env);
+  const { quote, items } = await loadQuote(env, quoteNumber);
+  if (quote.status === 'cancelled') throw new QuoteError(409, 'A cancelled quote cannot be emailed.');
+  const recipient = quote.customer_email.trim();
+  if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(recipient)) throw new QuoteError(400, 'Enter a valid customer email on the quote.');
+  if (!env.RESEND_API_KEY || !env.RECEIPT_FROM_ADDRESS) {
+    return Response.json({ error: 'Email is not configured (RESEND_API_KEY / RECEIPT_FROM_ADDRESS).' }, { status: 503 });
+  }
+  const document = renderQuote(env, quote, items);
+  let response: Response;
+  try {
+    response = await fetch('https://api.resend.com/emails', {
+      method: 'POST',
+      headers: { Authorization: `Bearer ${env.RESEND_API_KEY}`, 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        from: env.RECEIPT_FROM_ADDRESS,
+        to: [recipient],
+        ...(env.RECEIPT_REPLY_TO?.trim() ? { reply_to: env.RECEIPT_REPLY_TO.trim() } : {}),
+        subject: `Quote ${quote.quote_number}`,
+        html: document.html,
+        text: document.text,
+      }),
+    });
+  } catch {
+    return Response.json({ error: 'The email could not be sent: the email provider could not be reached. Nothing was marked as sent.' }, { status: 502 });
+  }
+  if (!response.ok) {
+    const detail = await response.json().catch(() => null) as { name?: string } | null;
+    const limit = response.status === 429 || detail?.name === 'daily_quota_exceeded' || detail?.name === 'rate_limit_exceeded';
+    return Response.json({
+      error: limit
+        ? 'The daily email limit has been reached (100 emails a day on the free plan). Try again tomorrow or use "Open in my mail app". Nothing was marked as sent.'
+        : `The email provider rejected the message (HTTP ${response.status}). Nothing was marked as sent.`,
+      limitReached: limit,
+    }, { status: limit ? 429 : 502 });
+  }
+  const emailedAt = new Date().toISOString();
+  try {
+    await env.DB.prepare('UPDATE quotes SET emailed_at = ? WHERE id = ?').bind(emailedAt, quote.id).run();
+  } catch {
+    return Response.json({ error: 'The email was sent, but its record could not be saved. Check before sending again.' }, { status: 500 });
+  }
+  return Response.json({ ok: true, emailedAt });
 }
 
 export async function handleQuoteRequest(
@@ -628,6 +699,7 @@ export async function handleQuoteRequest(
         headers: { 'Content-Type': 'image/svg+xml', 'Cache-Control': 'no-store', 'X-Content-Type-Options': 'nosniff' },
       });
     }
+    if (request.method === 'POST' && path === '/api/admin/quotes/email') return await emailQuote(env, quoteNumber);
     if (request.method === 'POST' && path === '/api/admin/quotes/cancel') return await cancelQuote(env, quoteNumber);
     if (request.method === 'POST' && path === '/api/admin/quotes/reopen') return await reopenQuote(env, quoteNumber);
     if (request.method === 'POST' && path === '/api/admin/quotes/payment-link') {

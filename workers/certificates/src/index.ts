@@ -271,7 +271,13 @@ async function receiptSale(env: Env, saleNumber: string): Promise<ReceiptSale | 
             sale_date, price, delivery, currency, notes, status, invoice_number,
             (SELECT quote_number FROM quotes
               WHERE quotes.sale_id = sales.id
-                 OR (sales.invoice_number IS NOT NULL AND quotes.invoice_number = sales.invoice_number)) AS quote_number
+                 OR (sales.invoice_number IS NOT NULL AND quotes.invoice_number = sales.invoice_number)) AS quote_number,
+            (SELECT max_return_cost FROM quotes
+              WHERE quotes.sale_id = sales.id
+                 OR (sales.invoice_number IS NOT NULL AND quotes.invoice_number = sales.invoice_number)) AS return_cost,
+            (SELECT made_to_order FROM quotes
+              WHERE quotes.sale_id = sales.id
+                 OR (sales.invoice_number IS NOT NULL AND quotes.invoice_number = sales.invoice_number)) AS no_cancel
        FROM sales WHERE sale_number = ?`,
   ).bind(saleNumber).first<ReceiptSale>();
 }

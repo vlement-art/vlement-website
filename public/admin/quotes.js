@@ -169,7 +169,9 @@
       `Delivery ${money(quote.delivery_cost)} · Total ${money(quote.total)}`,
       `Created ${ukDate(quote.created_at)} · ${expiryText(quote)}`,
       quote.paid_at ? `Paid ${ukDate(quote.paid_at)}${quote.invoice_number ? ` · Invoice ${quote.invoice_number}` : ''}` : '',
-      quote.notes ? `Notes: ${quote.notes}` : ''
+      quote.notes ? `Notes: ${quote.notes}` : '',
+      quote.made_to_order ? 'Made to the customer\'s specification (no right to cancel).' : (quote.max_return_cost ? `Estimated maximum return cost: ${money(quote.max_return_cost)}` : ''),
+      quote.emailed_at ? `Emailed ${ukDate(quote.emailed_at)}` : 'Not emailed yet'
     ].filter(Boolean);
     detailBox.append(head, ...lines.map(line => element('p', line, 'hint')));
 
@@ -182,6 +184,27 @@
     const buttons = element('div');
     buttons.style.cssText = 'display:flex;gap:8px;flex-wrap:wrap;margin:8px 0';
     buttons.append(action('Open quote document', 'btn', () => openDocument(quote.quote_number)));
+    if (quote.status !== 'cancelled') {
+      buttons.append(action(quote.emailed_at ? 'Send by email again' : 'Send by email', 'btn', async () => {
+        if (!window.confirm(`Email ${quote.quote_number} to ${quote.customer_email}?`)) return;
+        try {
+          const result = await post('/api/admin/quotes/email', { quoteNumber: quote.quote_number });
+          await refresh(quote.quote_number, { text: `Quote emailed to ${quote.customer_email} on ${ukDate(result.emailedAt)}.`, kind: 'success' });
+        } catch (error) {
+          setStatus(error.message, 'error');
+        }
+      }));
+      const subject = `Quote ${quote.quote_number}`;
+      const body = [
+        `Dear ${quote.customer_name},`, '',
+        `Here is your quote ${quote.quote_number}, valid until ${ukDate(quote.expires_at)}. Total: ${money(quote.total)}.`,
+        quote.payment_link_url ? `Pay securely online: ${quote.payment_link_url}` : '', '',
+        'Kind regards,', 'Jose Rodrigues'
+      ].filter((line, index, all) => line || all[index - 1] !== '').join('\n');
+      const mail = element('a', 'Open in my mail app', 'btn');
+      mail.href = `mailto:${encodeURIComponent(quote.customer_email)}?subject=${encodeURIComponent(subject)}&body=${encodeURIComponent(body)}`;
+      buttons.append(mail);
+    }
     if (quote.payment_link_url) {
       buttons.append(action('Copy payment link', 'btn', async () => {
         await navigator.clipboard.writeText(quote.payment_link_url);
@@ -333,6 +356,14 @@
     const notes = element('textarea');
     notes.id = 'quote-notes';
     notes.maxLength = 1000;
+    const returnCost = input('quote-return-cost', 'number');
+    returnCost.min = '0';
+    returnCost.step = '0.01';
+    const madeToOrder = input('quote-made-to-order', 'checkbox');
+    madeToOrder.style.cssText = 'width:auto;margin-right:8px';
+    const madeToOrderField = createField('Made to the customer\'s specification (no right to cancel)', madeToOrder);
+    madeToOrderField.querySelector('label').style.cssText = 'display:inline;order:2';
+    madeToOrderField.style.cssText = 'display:flex;align-items:center;flex-direction:row-reverse;justify-content:flex-end';
     const total = element('p', undefined, 'hint');
 
     const update = () => {
@@ -397,6 +428,8 @@
       createField('Delivery method', method),
       createField('Delivery cost (GBP)', cost, 'Type the cost manually for originals and international orders.'),
       createField('Notes', notes),
+      createField('Estimated maximum return cost (£)', returnCost, 'Optional. For large items that cannot go by normal post. Leave empty to omit the line.'),
+      madeToOrderField,
       total,
       submit
     );
@@ -428,6 +461,8 @@
           deliveryMethod: method.value,
           deliveryCost: Math.max(0, Number(cost.value) || 0),
           notes: notes.value.trim(),
+          maxReturnCost: returnCost.value.trim() === '' ? null : Number(returnCost.value),
+          madeToOrder: madeToOrder.checked,
           items: chosen
         });
         formBox.hidden = true;

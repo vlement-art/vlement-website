@@ -1,6 +1,6 @@
 import { PDFDocument, StandardFonts, rgb, type PDFFont } from 'pdf-lib';
 import { VAA_LOGO_DATA_URI } from './invoice-logo';
-import { ITEM_TYPE_LABELS, type ReceiptArtwork, type ReceiptSale } from './receipt';
+import { ITEM_TYPE_LABELS, CANCEL_HEADING, CANCEL_BODY, WITHDRAWAL_TITLE, WITHDRAWAL_FIELDS, cancellationContent, type ReceiptArtwork, type ReceiptSale } from './receipt';
 import type { Env } from './types';
 
 const W = 595.28;
@@ -34,7 +34,7 @@ export async function renderInvoicePdf(
   pdf.setTitle(`Invoice_${invoiceNumber}`);
   pdf.setProducer('Vlement');
   pdf.setCreator('Vlement');
-  const page = pdf.addPage([W, H]);
+  let page = pdf.addPage([W, H]);
   const regular = await pdf.embedFont(StandardFonts.Helvetica);
   const bold = await pdf.embedFont(StandardFonts.HelveticaBold);
   const italic = await pdf.embedFont(StandardFonts.HelveticaOblique);
@@ -152,6 +152,39 @@ export async function renderInvoicePdf(
     text('Member of the Visual Artists Association', textX, footerTop + 18 + logoH / 2 - 4, 8.5, regular, MUTED);
   } else {
     text('Member of the Visual Artists Association', textX, footerTop + 18, 8.5, regular, MUTED);
+  }
+
+  const cancel = cancellationContent(sale, env);
+  if (cancel) {
+    // Page 1 keeps the existing invoice layout; the cancellation notice and withdrawal form follow on page 2.
+    page = pdf.addPage([W, H]);
+    page.drawRectangle({ x: 0, y: H - 21, width: W, height: 21, color: ACCENT });
+    const wrap = (value: string, size: number, font: PDFFont, maxWidth: number) => {
+      const lines: string[] = [];
+      let current = '';
+      for (const word of clean(value).split(' ')) {
+        const next = current ? `${current} ${word}` : word;
+        if (current && font.widthOfTextAtSize(next, size) > maxWidth) { lines.push(current); current = word; } else current = next;
+      }
+      if (current) lines.push(current);
+      return lines;
+    };
+    let top = 70;
+    const paragraph = (value: string, size: number, font: PDFFont, color = INK, x = MARGIN, gap = 8) => {
+      for (const line of wrap(value, size, font, right - x)) { text(line, x, top, size, font, color); top += size + 4; }
+      top += gap;
+    };
+    label(CANCEL_HEADING, MARGIN, top);
+    top += 18;
+    paragraph(CANCEL_BODY, 10, regular);
+    if (cancel.returnCost) paragraph(cancel.returnCost, 10, bold);
+    top += 16;
+    const boxTop = top;
+    top += 14;
+    paragraph(WITHDRAWAL_TITLE, 10, bold, INK, MARGIN + 14);
+    paragraph(cancel.to, 10, regular, INK, MARGIN + 14);
+    for (const line of WITHDRAWAL_FIELDS) paragraph(`${line} ______________________`, 10, regular, INK, MARGIN + 14, 6);
+    page.drawRectangle({ x: MARGIN, y: H - top - 6, width: right - MARGIN, height: top + 6 - boxTop, borderColor: LINE, borderWidth: 0.75 });
   }
 
   return pdf.save();
